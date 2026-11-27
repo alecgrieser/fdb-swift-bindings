@@ -27,24 +27,69 @@ struct StackEntry {
     let idx: Int
 }
 
-class StackMachine {
+/// Instruction running on the stack machine. For now, this consists only of the instructions
+/// that modify the currently running transaction, but this can be made more general.
+enum Instruction {
+    case newTransaction
+    case useTransaction
+    case reset
+    case other(String, ArraySlice<Any>)
+
+    static func fromArgs(_ instruction: [Any]) -> Instruction {
+        guard let op = instruction.first as? String else {
+            fatalError("Invalid instruction format")
+        }
+        switch op {
+        case "NEW_TRANSACTION":
+            return .newTransaction
+        case "USE_TRANSACTION":
+            return .useTransaction
+        case "REST":
+            return .reset
+        default:
+            return .other(op, instruction.dropFirst())
+        }
+    }
+
+    static func fromBytes(_ value: FDB.Bytes) throws -> Instruction {
+        // Unpack the instruction tuple from the value
+        let elements = try Tuple.decode(from: value)
+
+        // Convert tuple elements to array for processing
+        var args: [Any] = []
+        for element in elements {
+            if let stringElement = element as? String {
+                args.append(stringElement)
+            } else if let bytesElement = element as? [UInt8] {
+                args.append(bytesElement)
+            } else if let intElement = element as? Int64 {
+                args.append(intElement)
+            } else {
+                args.append(element)
+            }
+        }
+
+        return fromArgs(args)
+    }
+}
+
+
+struct StackMachine<DB: DatabaseProtocol>: ~Copyable {
+
     private let prefix: [UInt8]
     private var stack: [StackEntry] = []
-    private var database: FDBDatabase
+    private var database: DB
     private let verbose: Bool
-    private var transaction: FDBTransaction?
-    private var transactionMap: [String: any TransactionProtocol] = [:]
-    private var transactionName: String = "MAIN"
     private var lastVersion: Int64 = 0
 
-    init(prefix: [UInt8], database: FDBDatabase, verbose: Bool) {
+    init(prefix: [UInt8], database: DB, verbose: Bool) {
         self.prefix = prefix
         self.database = database
         self.verbose = verbose
     }
 
     // Equivalent to Go's waitAndPop with error handling
-    func waitAndPop() -> StackEntry {
+    mutating func waitAndPop() -> StackEntry {
         guard !stack.isEmpty else {
             fatalError("Stack is empty")
         }
@@ -65,41 +110,12 @@ class StackMachine {
     }
 
     // Equivalent to Go's store
-    func store(_ idx: Int, _ item: Any) {
+    mutating func store(_ idx: Int, _ item: Any) {
         stack.append(StackEntry(item: item, idx: idx))
     }
 
-    // Get current transaction (create if needed)
-    func currentTransaction() throws -> any TransactionProtocol {
-        if let existingTransaction = transactionMap[transactionName] {
-            return existingTransaction
-        }
-
-        // Create new transaction if it doesn't exist
-        let newTransaction = try database.createTransaction()
-        transactionMap[transactionName] = newTransaction
-        return newTransaction
-    }
-
-    // Create a new transaction for the current transaction name
-    func newTransaction() throws {
-        let newTransaction = try database.createTransaction()
-        transactionMap[transactionName] = newTransaction
-    }
-
-    // Switch to a different transaction by name
-    func switchTransaction(_ name: [UInt8]) throws {
-        let nameString = String(bytes: name, encoding: .utf8) ?? "MAIN"
-        transactionName = nameString
-
-        // Create transaction if it doesn't exist
-        if transactionMap[transactionName] == nil {
-            try newTransaction()
-        }
-    }
-
     // Helper method to pack range results like Python's push_range
-    func pushRange(_ idx: Int, _ records: [(key: [UInt8], value: [UInt8])], prefixFilter: [UInt8]? = nil) {
+    mutating func pushRange(_ idx: Int, _ records: [(key: [UInt8], value: [UInt8])], prefixFilter: [UInt8]? = nil) {
         var kvs: [any TupleElement] = []
         for (key, value) in records {
             if let prefix = prefixFilter {
@@ -129,7 +145,7 @@ class StackMachine {
 
     // Helper method to log a batch of stack entries
     func logStackBatch(_ entries: [(stackIndex: Int, entry: StackEntry)], prefix: [UInt8]) async throws {
-        try await database.withTransaction { transaction in
+        try await database.run { transaction in
             for (stackIndex, entry) in entries {
                 // Create key: prefix + tuple(stackIndex, entry.idx)
                 let keyTuple = Tuple([Int64(stackIndex), Int64(entry.idx)])
@@ -163,11 +179,7 @@ class StackMachine {
     }
 
     // Process a single instruction - subset of Go's processInst
-    func processInstruction(_ idx: Int, _ instruction: [Any]) async throws {
-        guard let op = instruction.first as? String else {
-            fatalError("Invalid instruction format")
-        }
-
+    mutating func processInstruction(_ transaction: some TransactionProtocol, _ idx: Int, op: String, args: ArraySlice<Any>) async throws {
         if verbose {
             print("\(idx). Instruction is \(op)")
             print("Stack: [\(stack.map { "\($0.item)" }.joined(separator: ", "))] (\(stack.count))")
@@ -175,8 +187,8 @@ class StackMachine {
 
         switch op {
         case "PUSH":
-            assert(instruction.count > 1)
-            store(idx, instruction[1])
+            assert(args.count > 0)
+            store(idx, args.first!)
 
         case "POP":
             assert(!stack.isEmpty)
@@ -217,16 +229,9 @@ class StackMachine {
                 fatalError("Invalid CONCAT parameters")
             }
 
-        case "NEW_TRANSACTION":
-            try newTransaction()
-
-        case "USE_TRANSACTION":
-            let name = waitAndPop().item as! [UInt8]
-            try switchTransaction(name)
 
         case "ON_ERROR":
             let errorCode = waitAndPop().item as! Int64
-            let transaction = try currentTransaction()
 
             // Create FDBError from the error code
             let error = FDBError(code: Int(errorCode))
@@ -242,7 +247,6 @@ class StackMachine {
             }
 
         case "GET_READ_VERSION":
-            let transaction = try currentTransaction()
             lastVersion = try await transaction.getReadVersion()
             store(idx, Array("GOT_READ_VERSION".utf8))
 
@@ -251,20 +255,13 @@ class StackMachine {
             let key = waitAndPop().item as! [UInt8]
             let value = waitAndPop().item as! [UInt8]
 
-            try await database.withTransaction { transaction in
-                transaction.setValue(value, for: key)
-                return ()
-            }
+            transaction.setValue(value, for: key)
 
         case "GET":
             assert(!stack.isEmpty)
             let key = waitAndPop().item as! [UInt8]
 
-            let result = try await database.withTransaction { transaction in
-                try await transaction.getValue(for: key, snapshot: false)
-            }
-
-            if let value = result {
+            if let value = try await transaction.getValue(for: key, snapshot: false) {
                 store(idx, value)
             } else {
                 store(idx, Array("RESULT_NOT_PRESENT".utf8))
@@ -295,19 +292,11 @@ class StackMachine {
             }
 
         case "COMMIT":
-            let transaction = try currentTransaction()
             _ = try await transaction.commit()
             store(idx, Array("COMMIT_RESULT".utf8))
 
-        case "RESET":
-            if transactionMap[transactionName] as? FDBTransaction != nil {
-                try newTransaction()
-            }
-
         case "CANCEL":
-            if let transaction = transactionMap[transactionName] {
-                transaction.cancel()
-            }
+            transaction.cancel()
 
         case "GET_KEY":
             // Python order: key, or_equal, offset, prefix = inst.pop(4)
@@ -317,7 +306,6 @@ class StackMachine {
             let key = waitAndPop().item as! [UInt8]
 
             let selector = FDB.KeySelector(key: key, orEqual: orEqual, offset: offset)
-            let transaction = try currentTransaction()
 
             if let resultKey = try await transaction.getKey(selector: selector, snapshot: false) {
                 let filteredKey = filterKeyResult(resultKey, prefix: prefix)
@@ -334,16 +322,14 @@ class StackMachine {
             let limit = Int(waitAndPop().item as! Int64)
             let endKey = waitAndPop().item as! [UInt8]
             let beginKey = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
 
-            let result = try await transaction.getRangeNative(
-                beginKey: beginKey,
-                endKey: endKey,
-                limit: limit,
-                snapshot: false
-            )
+            var result: [(FDB.Bytes, FDB.Bytes)] = []
+            try await transaction.getRange(begin: beginKey, end: endKey, limit: limit) {
+                result.append(($0, $1))
+                return true
+            }
 
-            pushRange(idx, result.records)
+            pushRange(idx, result)
 
         case "GET_RANGE_STARTS_WITH":
             // Python order: prefix, limit, reverse, mode (pops 4 parameters)
@@ -352,19 +338,17 @@ class StackMachine {
             _ = (waitAndPop().item as! Int64) != 0
             let limit = Int(waitAndPop().item as! Int64)
             let prefix = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
 
             var endKey = prefix
             endKey.append(0xFF)
 
-            let result = try await transaction.getRangeNative(
-                beginKey: prefix,
-                endKey: endKey,
-                limit: limit,
-                snapshot: false
-            )
+            var result: [(FDB.Bytes, FDB.Bytes)] = []
+            try await transaction.getRange(begin: prefix, end: endKey, limit: limit) {
+                result.append(($0, $1))
+                return true
+            }
 
-            pushRange(idx, result.records)
+            pushRange(idx, result)
 
         case "GET_RANGE_SELECTOR":
             // Python pops 10 parameters: begin_key, begin_or_equal, begin_offset, end_key, end_or_equal, end_offset, limit, reverse, mode, prefix
@@ -382,21 +366,18 @@ class StackMachine {
 
             let beginSelector = FDB.KeySelector(key: beginKey, orEqual: beginOrEqual, offset: beginOffset)
             let endSelector = FDB.KeySelector(key: endKey, orEqual: endOrEqual, offset: endOffset)
-            let transaction = try currentTransaction()
 
-            let result = try await transaction.getRangeNative(
-                beginSelector: beginSelector,
-                endSelector: endSelector,
-                limit: limit,
-                snapshot: false
-            )
+            var result: [(FDB.Bytes, FDB.Bytes)] = []
+            try await transaction.getRange(begin: beginSelector, end: endSelector, limit: limit) {
+                result.append(($0, $1))
+                return true
+            }
 
-            pushRange(idx, result.records, prefixFilter: prefix)
+            pushRange(idx, result, prefixFilter: prefix)
 
         case "GET_ESTIMATED_RANGE_SIZE":
             let endKey = waitAndPop().item as! [UInt8]
             let beginKey = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
 
             _ = try await transaction.getEstimatedRangeSizeBytes(beginKey: beginKey, endKey: endKey)
             store(idx, Array("GOT_ESTIMATED_RANGE_SIZE".utf8))
@@ -405,25 +386,21 @@ class StackMachine {
             let chunkSize = Int(waitAndPop().item as! Int64)
             let endKey = waitAndPop().item as! [UInt8]
             let beginKey = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
 
             _ = try await transaction.getRangeSplitPoints(beginKey: beginKey, endKey: endKey, chunkSize: chunkSize)
             store(idx, Array("GOT_RANGE_SPLIT_POINTS".utf8))
 
         case "CLEAR":
             let key = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             transaction.clear(key: key)
 
         case "CLEAR_RANGE":
             let beginKey = waitAndPop().item as! [UInt8]
             let endKey = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             transaction.clearRange(beginKey: beginKey, endKey: endKey)
 
         case "CLEAR_RANGE_STARTS_WITH":
             let prefix = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             var endKey = prefix
             endKey.append(0xFF)
             transaction.clearRange(beginKey: prefix, endKey: endKey)
@@ -433,7 +410,6 @@ class StackMachine {
             let param = waitAndPop().item as! [UInt8] // value/param
             let key = waitAndPop().item as! [UInt8] // key
             let opType = waitAndPop().item as! [UInt8] // opType
-            let transaction = try currentTransaction()
 
             // Convert opType string to MutationType
             let opTypeString = String(bytes: opType, encoding: .utf8) ?? ""
@@ -455,21 +431,17 @@ class StackMachine {
 
         case "SET_READ_VERSION":
             let version = waitAndPop().item as! Int64
-            let transaction = try currentTransaction()
             transaction.setReadVersion(version)
 
         case "GET_COMMITTED_VERSION":
-            let transaction = try currentTransaction()
             lastVersion = try transaction.getCommittedVersion()
             store(idx, Array("GOT_COMMITTED_VERSION".utf8))
 
         case "GET_APPROXIMATE_SIZE":
-            let transaction = try currentTransaction()
             _ = try await transaction.getApproximateSize()
             store(idx, Array("GOT_APPROXIMATE_SIZE".utf8))
 
         case "GET_VERSIONSTAMP":
-            let transaction = try currentTransaction()
             if let versionstamp = try await transaction.getVersionstamp() {
                 store(idx, versionstamp)
             } else {
@@ -479,18 +451,15 @@ class StackMachine {
         case "READ_CONFLICT_RANGE":
             let endKey = waitAndPop().item as! [UInt8]
             let beginKey = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             try transaction.addConflictRange(beginKey: beginKey, endKey: endKey, type: .read)
 
         case "WRITE_CONFLICT_RANGE":
             let endKey = waitAndPop().item as! [UInt8]
             let beginKey = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             try transaction.addConflictRange(beginKey: beginKey, endKey: endKey, type: .write)
 
         case "READ_CONFLICT_KEY":
             let key = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             // For a single key, create a range [key, key+\x00)
             var endKey = key
             endKey.append(0x00)
@@ -498,7 +467,6 @@ class StackMachine {
 
         case "WRITE_CONFLICT_KEY":
             let key = waitAndPop().item as! [UInt8]
-            let transaction = try currentTransaction()
             // For a single key, create a range [key, key+\x00)
             var endKey = key
             endKey.append(0x00)
@@ -506,7 +474,6 @@ class StackMachine {
 
         case "DISABLE_WRITE_CONFLICT":
             // Not directly available in Swift bindings, could use transaction option
-            let transaction = try currentTransaction()
             try transaction.setOption(to: nil, forOption: .nextWriteNoWriteConflictRange)
 
         case "TUPLE_PACK":
@@ -671,53 +638,77 @@ class StackMachine {
         }
     }
 
+    mutating func processInstructions(
+        instructions: [Instruction],
+        transactionName: String,
+        transactionMap: [String: DB.Transaction],
+        fromIdx: Int,
+    ) async throws {
+        var currentTrName = transactionName
+        var currentTr = transactionMap[currentTrName]!
+        for idx in fromIdx..<instructions.count {
+            let instruction = instructions[idx]
+            switch instruction {
+            case .newTransaction, .reset:
+                // Replace the current transaction with a new one.
+                // Reset has not yet been implemented
+                return try await database.withTransaction { newTr in
+                    var newTrMap = transactionMap
+                    newTrMap[currentTrName] = newTr
+                    try await processInstructions(instructions: instructions, transactionName: currentTrName, transactionMap: newTrMap, fromIdx: idx + 1)
+                }
+            case .useTransaction:
+                let newName = String(bytes: waitAndPop().item as! [UInt8], encoding: .utf8)!
+                if let newTr = transactionMap[newName] {
+                    currentTr = newTr
+                    currentTrName = newName
+                } else {
+                    return try await database.withTransaction { newTr in
+                        var newTrMap = transactionMap
+                        newTrMap[newName] = newTr
+                        try await processInstructions(instructions: instructions, transactionName: newName, transactionMap: newTrMap, fromIdx: idx + 1)
+                    }
+                }
+            case let .other(op, args):
+                try await processInstruction(currentTr, idx, op: op, args: args)
+            }
+        }
+    }
+
     // Main run function - equivalent to Go's Run()
-    func run() async throws {
+    consuming func run() async throws {
         // Read instructions from database using the prefix, like Go version
-        let instructions = try await database.withTransaction { transaction -> [(key: [UInt8], value: [UInt8])] in
+        let rawInstructions = try await database.withTransaction { transaction -> [(key: [UInt8], value: [UInt8])] in
             // Create range starting with our prefix
             let prefixTuple = Tuple([prefix])
             let beginKey = prefixTuple.encode()
             let endKey = beginKey + [0xFF] // Simple range end
 
-            let result = try await transaction.getRangeNative(
-                beginKey: beginKey,
-                endKey: endKey,
-                limit: 0,
-                snapshot: false
-            )
+            var instructions: [(FDB.Bytes, FDB.Bytes)] = []
+            try await transaction.getRange(begin: beginKey, end: endKey) {
+                instructions.append(($0, $1))
+                return true
+            }
 
-            return result.records
+            return instructions
         }
 
         if verbose {
-            print("Found \(instructions.count) instructions")
+            print("Found \(rawInstructions.count) instructions")
         }
 
         // Process each instruction
-        for (i, (_, value)) in instructions.enumerated() {
-            // Unpack the instruction tuple from the value
-            let elements = try Tuple.decode(from: value)
-
-            // Convert tuple elements to array for processing
-            var instruction: [Any] = []
-            for element in elements {
-                if let stringElement = element as? String {
-                    instruction.append(stringElement)
-                } else if let bytesElement = element as? [UInt8] {
-                    instruction.append(bytesElement)
-                } else if let intElement = element as? Int64 {
-                    instruction.append(intElement)
-                } else {
-                    instruction.append(element)
-                }
-            }
-
+        var instructions: [Instruction] = []
+        for (i, (_, value)) in rawInstructions.enumerated() {
+            let instruction = try Instruction.fromBytes(value)
             if verbose {
                 print("Instruction \(i): \(instruction)")
             }
+            instructions.append(try Instruction.fromBytes(value))
+        }
 
-            try await processInstruction(i, instruction)
+        try await database.withTransaction { mainTransaction in
+            try await processInstructions(instructions: instructions, transactionName: "MAIN", transactionMap: ["MAIN": mainTransaction], fromIdx: 0)
         }
 
         print("StackTester completed successfully with \(instructions.count) instructions")

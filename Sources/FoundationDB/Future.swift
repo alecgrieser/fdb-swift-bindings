@@ -32,31 +32,55 @@ protocol FutureResult: Sendable {
     /// - Parameter fromFuture: The C future pointer to extract from.
     /// - Returns: The extracted result value, or nil if no value is present.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self?
+    static func extract(fromFuture: CFuturePtr) throws -> Self
+}
+
+/// A Swift wrapper function bridging FoundationDB C futures and Swift concurrency.
+///
+/// FoundationDB's asyncrhonous functions return `Future`s that will execute a callback
+/// upon completion, with error handling needed at several stages. This method encapsulates
+/// that error handling and cleans up any native resources that are directly held by the future.
+///
+/// Cancelling the awaiting task cancels the underlying C future, so the wait ends promptly
+/// instead of running to completion.
+/// 
+/// ## Usage Example
+/// ```swift
+/// let version: FDB.Version = try await getFuture { fdb_transaction_get_read_version(transaction.pointer) }
+/// ```
+/// Here, the underlying call to FoundationDB's client will return a future that will complete with
+/// the transaction's read version. This will run the future, suspending the current task while the
+/// FDB network thread's own actors compute the result, which may require making network  calls
+/// to FDB server. Once this completes, the value is returned and marshaled into an `FDB.Version`
+/// Swift type which can then be used elsewhere.
+///
+/// - Parameter futureCreator: Closure that will create the underlying C future.
+/// - Throws: Any error encountered by the future during its runtime or during its marshalling into Swift.
+/// - Returns: The result of the underlying operation.
+func getFuture<T: FutureResult>(futureCreator: () -> OpaquePointer) async throws -> T {
+    let future = Future<T>(futureCreator())
+    return try await future.getAsync()
 }
 
 /// A Swift wrapper for FoundationDB C futures that provides async/await support.
 ///
-/// `Future<T>` bridges FoundationDB's callback-based C API with Swift's structured
-/// concurrency model, allowing async operations to be awaited naturally.
-///
-/// Cancelling the awaiting task cancels the underlying C future, so the wait ends promptly
-/// instead of running to completion.
-///
-/// ## Usage Example
-/// ```swift
-/// let future = Future<ResultValue>(cFuturePtr)
-/// let result = try await future.getAsync()
-/// ```
-final class Future<T: FutureResult>: Sendable {
+/// Usage should be mediated through the `getFuture` method above. This ensures that any future
+/// that gets created is destroyed, and that
+fileprivate struct Future<T: FutureResult>: ~Copyable {
     /// The underlying C future pointer.
     private let cFuture: SendablePointer
 
     /// Initializes a new Future with the given C future pointer.
     ///
     /// - Parameter cFuture: The C future pointer to wrap. The `Future` takes ownership.
-    init(_ cFuture: CFuturePtr) {
-        self.cFuture = SendablePointer(pointer: cFuture, destructor: fdb_future_destroy)
+    fileprivate init(_ cFuture: CFuturePtr) {
+        self.cFuture = SendablePointer(pointer: cFuture)
+    }
+
+    deinit {
+        // Safe to put the destroy call in the deinitializer as this is a ~Copyable struct.
+        // This will get invoked as soon as the future is consumed.
+        fdb_future_destroy(cFuture.pointer)
     }
 
     /// Asynchronously waits for the future to complete and returns the result.
@@ -67,7 +91,7 @@ final class Future<T: FutureResult>: Sendable {
     ///
     /// - Returns: The result value extracted from the future, or nil if no value is present.
     /// - Throws: `FDBError` if the future operation failed, or `CancellationError` if cancelled.
-    func getAsync() async throws -> T? {
+    consuming func getAsync() async throws -> T {
         do {
             return try await withTaskCancellationHandler {
                 try await waitUntilReady()
@@ -89,7 +113,7 @@ final class Future<T: FutureResult>: Sendable {
     }
 
     /// Suspends until the C future is ready (successfully or not).
-    private func waitUntilReady() async throws {
+    private func waitUntilReady() async throws(FDBError) {
         let registrationError: Int32 = await withCheckedContinuation { continuation in
             let box = CallbackBox { continuation.resume(returning: 0) }
             let userdata = Unmanaged.passRetained(box).toOpaque()
@@ -151,7 +175,7 @@ struct ResultVoid: FutureResult {
     /// - Parameter fromFuture: The C future to check for errors.
     /// - Returns: A `ResultVoid` instance if successful.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
+    static func extract(fromFuture: CFuturePtr) throws -> Self {
         let err = fdb_future_get_error(fromFuture)
         if err != 0 {
             throw FDBError(code: err)
@@ -161,47 +185,19 @@ struct ResultVoid: FutureResult {
     }
 }
 
-/// A result type for futures that return version numbers.
-///
-/// Used for operations that return transaction version stamps or read versions.
-struct ResultVersion: FutureResult {
-    /// The extracted version value.
-    let value: FDB.Version
-
-    /// Extracts a version from the future.
-    ///
-    /// - Parameter fromFuture: The C future containing the version.
-    /// - Returns: A `ResultVersion` with the extracted version.
-    /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
-        var version: FDB.Version = 0
-        let err = fdb_future_get_int64(fromFuture, &version)
-        if err != 0 {
-            throw FDBError(code: err)
-        }
-        return Self(value: version)
-    }
-}
-
-/// A result type for futures that return 64-bit integer values.
-///
-/// Used for operations that return size estimates or counts.
-struct ResultInt64: FutureResult {
-    /// The extracted integer value.
-    let value: Int64
-
+extension Int64: FutureResult {
     /// Extracts an Int64 from the future.
     ///
     /// - Parameter fromFuture: The C future containing the integer.
     /// - Returns: A `ResultInt64` with the extracted value.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
+    static func extract(fromFuture: CFuturePtr) throws -> Self {
         var value: Int64 = 0
         let err = fdb_future_get_int64(fromFuture, &value)
         if err != 0 {
             throw FDBError(code: err)
         }
-        return Self(value: value)
+        return value
     }
 }
 
@@ -217,7 +213,7 @@ struct ResultKey: FutureResult {
     /// - Parameter fromFuture: The C future containing the key data.
     /// - Returns: A `ResultKey` with the extracted key, or nil if no key present.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
+    static func extract(fromFuture: CFuturePtr) throws -> Self {
         var keyPtr: UnsafePointer<UInt8>?
         var keyLen: Int32 = 0
 
@@ -247,7 +243,7 @@ struct ResultValue: FutureResult {
     /// - Parameter fromFuture: The C future containing the value data.
     /// - Returns: A `ResultValue` with the extracted value, or nil if not present.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
+    static func extract(fromFuture: CFuturePtr) throws -> Self {
         var present: Int32 = 0
         var valPtr: UnsafePointer<UInt8>?
         var valLen: Int32 = 0
@@ -282,7 +278,7 @@ public struct ResultRange: FutureResult {
     /// - Parameter fromFuture: The C future containing the key-value array.
     /// - Returns: A `ResultRange` with the extracted records and more flag.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
+    static func extract(fromFuture: CFuturePtr) throws -> Self {
         var kvPtr: UnsafePointer<FDBKeyValue>?
         var count: Int32 = 0
         var more: Int32 = 0
@@ -293,7 +289,7 @@ public struct ResultRange: FutureResult {
         }
 
         guard let kvPtr = kvPtr, count > 0 else {
-            return nil
+            return ResultRange(records: [], more: more > 0)
         }
 
         var keyValueArray: FDB.KeyValueArray = []
@@ -320,7 +316,7 @@ struct ResultKeyArray: FutureResult {
     /// - Parameter fromFuture: The C future containing the key array.
     /// - Returns: A `ResultKeyArray` with the extracted keys.
     /// - Throws: `FDBError` if the future contains an error.
-    static func extract(fromFuture: CFuturePtr) throws -> Self? {
+    static func extract(fromFuture: CFuturePtr) throws -> Self {
         var keysPtr: UnsafePointer<FDBKey>?
         var count: Int32 = 0
 

@@ -37,12 +37,43 @@ import Synchronization
 /// let network = FDBNetwork.shared
 /// try network.initialize(version: 740)
 /// ```
-final class FDBNetwork: Sendable {
-    /// The shared singleton instance of the network manager.
-    static let shared = FDBNetwork()
+final class FDBNetwork: Sendable, Destroyable {
+    /// The shared singleton instance of the network manager. This shared singleton exists because
+    /// FDB does not allow for multiple networks to be created on the same process. Even if the network
+    /// is shutdown, the underlying C library will block and prevent a second network from starting.
+    /// To get around this, we have to preserve the network object for the duration of the process.
+    static let shared = Mutex<FDBNetwork?>(nil)
+
+    let apiVersion: Int32
+    let options: NetworkOptions
 
     /// The pthread handle for the network thread.
     private let networkThread = Mutex<pthread_t?>(nil)
+
+    init(apiVersion: Int32, options: NetworkOptions) {
+        self.apiVersion = apiVersion
+        self.options = options
+    }
+
+    static func isInitialized() -> Bool {
+        shared.withLock { network in
+            network?.isInitialized ?? false
+        }
+    }
+
+    static func selectApiVersion(apiVersion: Int32, options: NetworkOptions) throws {
+        try shared.withLock { maybeNetwork in
+            if let network = maybeNetwork {
+                if network.apiVersion != apiVersion {
+                    throw FDBError(.apiVersionAlreadySet)
+                }
+            } else {
+                let network = FDBNetwork(apiVersion: apiVersion, options: options)
+                try network.initialize()
+                maybeNetwork = network
+            }
+        }
+    }
 
     /// Initializes the FoundationDB network with the specified API version.
     ///
@@ -51,20 +82,20 @@ final class FDBNetwork: Sendable {
     ///
     /// - Parameter version: The FoundationDB API version to use.
     /// - Throws: `FDBError` if any step of initialization fails.
-    func initialize(version: Int) throws {
+    func initialize() throws {
         try networkThread.withLock { networkThread in
             if networkThread != nil {
-                throw FDBError(.networkError)
+                throw FDBError(.networkAlreadySetup)
             }
 
-            try selectAPIVersion(Int32(version))
+            try selectAPIVersion()
             try setupNetwork()
             networkThread = try startNetwork()
         }
     }
 
     /// Stops the FoundationDB network and waits for the network thread to complete.
-    deinit {
+    func destroy() {
         _ = networkThread.withLock { networkThread in
             if networkThread == nil {
                 return networkThread
@@ -137,8 +168,8 @@ final class FDBNetwork: Sendable {
     ///
     /// - Parameter version: The API version to select.
     /// - Throws: `FDBError` if the API version cannot be selected.
-    private func selectAPIVersion(_ version: Int32) throws {
-        let error = fdb_select_api_version_impl(version, FDB_API_VERSION)
+    private func selectAPIVersion() throws {
+        let error = fdb_select_api_version_impl(apiVersion, FDB_API_VERSION)
         if error != 0 {
             throw FDBError(code: error)
         }
@@ -171,7 +202,7 @@ final class FDBNetwork: Sendable {
         }, nil)
 
         if result != 0 {
-            throw FDBError(.networkError)
+            throw FDBError(.networkNotSetup)
         }
 
         return thread

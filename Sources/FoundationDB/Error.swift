@@ -30,7 +30,10 @@ enum FDBErrorCode: Int32, CaseIterable {
     case operationCancelled = 1101
     case tagThrottled = 1213
     case internalError = 2000
-    case networkError = 2201
+    case networkNotSetup = 2008
+    case networkAlreadySetup = 2009
+    case rangeLimitsInvalid = 2012
+    case apiVersionAlreadySet = 2201
     case clientError = 4100
     case unknownError = 9999
 }

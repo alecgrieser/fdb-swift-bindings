@@ -19,25 +19,30 @@
  */
 import CFoundationDB
 
-public final class FDBTransaction: TransactionProtocol, Sendable {
+public final class FDBTransaction: TransactionProtocol {
     /// The underlying transaction pointer.
     private let transaction: SendablePointer
 
     init(transaction: OpaquePointer) {
-        self.transaction = SendablePointer(pointer: transaction, destructor: fdb_transaction_destroy)
+        self.transaction = SendablePointer(pointer: transaction)
+    }
+
+    public func destroy() {
+        fdb_transaction_destroy(transaction.pointer)
     }
 
     public func getValue(for key: FDB.Bytes, snapshot: Bool) async throws -> FDB.Bytes? {
-        try await key.withUnsafeBytes { keyBytes in
-            Future<ResultValue>(
+        let v: ResultValue = try await getFuture {
+            key.withUnsafeBytes { keyBytes in
                 fdb_transaction_get(
                     transaction.pointer,
                     keyBytes.bindMemory(to: UInt8.self).baseAddress,
                     Int32(key.count),
                     snapshot ? 1 : 0
                 )
-            )
-        }.getAsync()?.value
+            }
+        }
+        return v.value
     }
 
     public func setValue(_ value: FDB.Bytes, for key: FDB.Bytes) {
@@ -114,8 +119,8 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
     }
 
     public func getKey(selector: FDB.KeySelector, snapshot: Bool) async throws -> FDB.Bytes? {
-        try await selector.key.withUnsafeBytes { keyBytes in
-            Future<ResultKey>(
+        let result: ResultKey = try await getFuture {
+            selector.key.withUnsafeBytes { keyBytes in
                 fdb_transaction_get_key(
                     transaction.pointer,
                     keyBytes.bindMemory(to: UInt8.self).baseAddress,
@@ -124,14 +129,14 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
                     Int32(selector.offset),
                     snapshot ? 1 : 0
                 )
-            )
-        }.getAsync()?.value
+            }
+        }
+        return result.value
     }
 
     public func commit() async throws -> Bool {
-        try await Future<ResultVoid>(
-            fdb_transaction_commit(transaction.pointer)
-        ).getAsync() != nil
+        let _: ResultVoid = try await getFuture { fdb_transaction_commit(transaction.pointer) }
+        return true
     }
 
     public func cancel() {
@@ -139,9 +144,8 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
     }
 
     public func getVersionstamp() async throws -> FDB.Bytes? {
-        try await Future<ResultKey>(
-            fdb_transaction_get_versionstamp(transaction.pointer)
-        ).getAsync()?.value
+        let result: ResultKey = try await getFuture { fdb_transaction_get_versionstamp(transaction.pointer) }
+        return result.value
     }
 
     public func setReadVersion(_ version: FDB.Version) {
@@ -149,21 +153,17 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
     }
 
     public func getReadVersion() async throws -> FDB.Version {
-        try await Future<ResultVersion>(
-            fdb_transaction_get_read_version(transaction.pointer)
-        ).getAsync()?.value ?? 0
+        return try await getFuture { fdb_transaction_get_read_version(transaction.pointer) }
     }
 
     public func onError(_ error: FDBError) async throws {
-        _ = try await Future<ResultVoid>(
-            fdb_transaction_on_error(transaction.pointer, error.code)
-        ).getAsync()
+        let _: ResultVoid? = try await getFuture { fdb_transaction_on_error(transaction.pointer, error.code) }
     }
 
     public func getEstimatedRangeSizeBytes(beginKey: FDB.Bytes, endKey: FDB.Bytes) async throws -> Int {
-        try Int(await beginKey.withUnsafeBytes { beginKeyBytes in
-            endKey.withUnsafeBytes { endKeyBytes in
-                Future<ResultInt64>(
+        let result: Int64 = try await getFuture {
+            beginKey.withUnsafeBytes { beginKeyBytes in
+                endKey.withUnsafeBytes { endKeyBytes in
                     fdb_transaction_get_estimated_range_size_bytes(
                         transaction.pointer,
                         beginKeyBytes.bindMemory(to: UInt8.self).baseAddress,
@@ -171,15 +171,16 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
                         endKeyBytes.bindMemory(to: UInt8.self).baseAddress,
                         Int32(endKey.count)
                     )
-                )
+                }
             }
-        }.getAsync()?.value ?? 0)
+        }
+        return Int(result)
     }
 
-    public func getRangeSplitPoints(beginKey: FDB.Bytes, endKey: FDB.Bytes, chunkSize: Int) async throws -> [[UInt8]] {
-        try await beginKey.withUnsafeBytes { beginKeyBytes in
-            endKey.withUnsafeBytes { endKeyBytes in
-                Future<ResultKeyArray>(
+    public func getRangeSplitPoints(beginKey: FDB.Bytes, endKey: FDB.Bytes, chunkSize: Int) async throws -> [FDB.Bytes] {
+        let result: ResultKeyArray = try await getFuture { beginKey.withUnsafeBytes {
+            beginKeyBytes in
+                endKey.withUnsafeBytes { endKeyBytes in
                     fdb_transaction_get_range_split_points(
                         transaction.pointer,
                         beginKeyBytes.bindMemory(to: UInt8.self).baseAddress,
@@ -188,9 +189,10 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
                         Int32(endKey.count),
                         Int64(chunkSize)
                     )
-                )
+                }
             }
-        }.getAsync()?.value ?? []
+        }
+        return result.value
     }
 
     public func getCommittedVersion() throws -> FDB.Version {
@@ -203,9 +205,8 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
     }
 
     public func getApproximateSize() async throws -> Int {
-        try Int(await Future<ResultInt64>(
-            fdb_transaction_get_approximate_size(transaction.pointer)
-        ).getAsync()?.value ?? 0)
+        let result: Int64 = try await getFuture { fdb_transaction_get_approximate_size(transaction.pointer) }
+        return Int(result)
     }
 
     public func addConflictRange(beginKey: FDB.Bytes, endKey: FDB.Bytes, type: FDB.ConflictRangeType) throws {
@@ -231,9 +232,9 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
         beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, limit: Int = 0,
         snapshot: Bool = false
     ) async throws -> ResultRange {
-        let future = beginSelector.key.withUnsafeBytes { beginKeyBytes in
-            endSelector.key.withUnsafeBytes { endKeyBytes in
-                Future<ResultRange>(
+        try await getFuture {
+            beginSelector.key.withUnsafeBytes { beginKeyBytes in
+                endSelector.key.withUnsafeBytes { endKeyBytes in
                     fdb_transaction_get_range(
                         transaction.pointer,
                         beginKeyBytes.bindMemory(to: UInt8.self).baseAddress,
@@ -251,20 +252,17 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
                         snapshot ? 1 : 0,
                         0 // reverse = false
                     )
-                )
+                }
             }
         }
-
-        return try await future.getAsync() ?? ResultRange(records: [], more: false)
     }
-
 
     public func getRangeNative(
         beginKey: FDB.Bytes, endKey: FDB.Bytes, limit: Int = 0, snapshot: Bool = false
     ) async throws -> ResultRange {
-        let future = beginKey.withUnsafeBytes { beginKeyBytes in
-            endKey.withUnsafeBytes { endKeyBytes in
-                Future<ResultRange>(
+        try await getFuture {
+            beginKey.withUnsafeBytes { beginKeyBytes in
+                endKey.withUnsafeBytes { endKeyBytes in
                     fdb_transaction_get_range(
                         transaction.pointer,
                         beginKeyBytes.bindMemory(to: UInt8.self).baseAddress,
@@ -282,10 +280,8 @@ public final class FDBTransaction: TransactionProtocol, Sendable {
                         snapshot ? 1 : 0,
                         0 // reverse = false
                     )
-                )
+                }
             }
         }
-
-        return try await future.getAsync() ?? ResultRange(records: [], more: false)
     }
 }

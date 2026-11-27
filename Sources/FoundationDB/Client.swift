@@ -19,6 +19,33 @@
  */
 import CFoundationDB
 
+public struct NetworkOptions: Equatable, Hashable, Sendable {
+    private(set) var options: [FDB.NetworkOption: [UInt8]?]
+
+    public init(options: [FDB.NetworkOption: [UInt8]?] = [:]) {
+        self.options = options
+    }
+
+    public mutating func setOption(_ value: [UInt8]?, forOption option: FDB.NetworkOption) {
+        options[option] = value
+    }
+
+    public mutating func withOption(_ value: [UInt8]?, forOption option: FDB.NetworkOption) -> Self {
+        setOption(value, forOption: option)
+        return self
+    }
+
+    public mutating func removeOption(forOption option: FDB.NetworkOption) {
+        options.removeValue(forKey: option)
+    }
+
+    fileprivate func apply(network: FDBNetwork) throws {
+        for (k, v) in options {
+            try network.setNetworkOption(to: v, forOption: k)
+        }
+    }
+}
+
 /// The main client interface for FoundationDB operations.
 ///
 /// `FDBClient` provides the primary entry point for connecting to and interacting
@@ -38,20 +65,26 @@ public final class FDBClient: Sendable {
     /// FoundationDB API version constants.
     public static let defaultApiVersion: Int = 710
 
-    /// Initializes the FoundationDB client with the specified API version.
-    ///
-    /// This method must be called before performing any other FoundationDB operations.
-    /// It sets up the network layer and starts the network thread.
-    ///
-    /// - Parameter version: The FoundationDB API version to use. Defaults to the current version.
-    /// - Throws: `FDBError` if initialization fails.
-    public static func initialize(version: Int = FDBClient.defaultApiVersion) async throws {
-        try FDBNetwork.shared.initialize(version: version)
+    let apiVersion: Int
+
+    private init(apiVersion: Int) {
+        self.apiVersion = apiVersion
     }
 
-    /// Returns true if FDB network is initialized.
-    public static var isInitialized: Bool { FDBNetwork.shared.isInitialized }
-
+//    /// Initializes the FoundationDB client with the specified API version.
+//    ///
+//    /// This method must be called before performing any other FoundationDB operations.
+//    /// It sets up the network layer and starts the network thread.
+//    ///
+//    /// - Parameter version: The FoundationDB API version to use. Defaults to the current version.
+//    /// - Throws: `FDBError` if initialization fails.
+//    public static func initialize(version: Int = FDBClient.defaultApiVersion) async throws {
+//        try FDBNetwork.shared.initialize(version: version)
+//    }
+//
+//    /// Returns true if FDB network is initialized.
+//    public static var isInitialized: Bool { FDBNetwork.shared.isInitialized }
+//
     /// Opens a connection to a FoundationDB database.
     ///
     /// Creates and returns a database handle that can be used to create transactions
@@ -60,47 +93,66 @@ public final class FDBClient: Sendable {
     /// - Parameter clusterFilePath: Optional path to the cluster file. If nil, uses the default cluster file.
     /// - Returns: An `FDBDatabase` instance for performing database operations.
     /// - Throws: `FDBError` if the database connection cannot be established.
-    public static func openDatabase(clusterFilePath: String? = nil) throws -> FDBDatabase {
+    public func withDatabase(clusterFilePath: String? = nil, operation: (FDBDatabase) async throws -> Void) async throws {
         var database: OpaquePointer?
         let error = fdb_create_database(clusterFilePath, &database)
         if error != 0 {
             throw FDBError(code: error)
         }
 
-        guard let db = database else {
+        guard let dbPointer = database else {
             throw FDBError(.clientError)
         }
 
-        return FDBDatabase(database: db)
+        let db = FDBDatabase(database: dbPointer)
+        defer {
+            db.destroy()
+        }
+
+        try await operation(db)
     }
 
-    /// Sets a network option with an optional byte array value.
-    ///
-    /// - Parameters:
-    ///   - value: Optional byte array value for the option.
-    ///   - option: The network option to set.
-    /// - Throws: `FDBError` if the option cannot be set.
-    public static func setNetworkOption(to value: [UInt8]? = nil, forOption option: FDB.NetworkOption) throws {
-        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
+    public static func withClient(apiVersion: Int, options: NetworkOptions = NetworkOptions(), operation: (FDBClient) async throws -> Void) async throws {
+        try FDBNetwork.selectApiVersion(apiVersion: Int32(apiVersion), options: options)
+        let client = FDBClient(apiVersion: apiVersion)
+        try await operation(client)
     }
 
-    /// Sets a network option with a string value.
-    ///
-    /// - Parameters:
-    ///   - value: String value for the option.
-    ///   - option: The network option to set.
-    /// - Throws: `FDBError` if the option cannot be set.
-    public static func setNetworkOption(to value: String, forOption option: FDB.NetworkOption) throws {
-        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
+    public static func withDatabase(apiVersion: Int, options: NetworkOptions = NetworkOptions(), clusterFilePath: String? = nil, operation: (FDBDatabase) async throws -> Void) async throws {
+        try await withClient(apiVersion: apiVersion, options: options) { client in
+            try await client.withDatabase(clusterFilePath: clusterFilePath) { database in
+                try await operation(database)
+            }
+        }
     }
 
-    /// Sets a network option with an integer value.
-    ///
-    /// - Parameters:
-    ///   - value: Integer value for the option.
-    ///   - option: The network option to set.
-    /// - Throws: `FDBError` if the option cannot be set.
-    public static func setNetworkOption(to value: Int, forOption option: FDB.NetworkOption) throws {
-        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
-    }
+//    /// Sets a network option with an optional byte array value.
+//    ///
+//    /// - Parameters:
+//    ///   - value: Optional byte array value for the option.
+//    ///   - option: The network option to set.
+//    /// - Throws: `FDBError` if the option cannot be set.
+//    public static func setNetworkOption(to value: [UInt8]? = nil, forOption option: FDB.NetworkOption) throws {
+//        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
+//    }
+//
+//    /// Sets a network option with a string value.
+//    ///
+//    /// - Parameters:
+//    ///   - value: String value for the option.
+//    ///   - option: The network option to set.
+//    /// - Throws: `FDBError` if the option cannot be set.
+//    public static func setNetworkOption(to value: String, forOption option: FDB.NetworkOption) throws {
+//        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
+//    }
+//
+//    /// Sets a network option with an integer value.
+//    ///
+//    /// - Parameters:
+//    ///   - value: Integer value for the option.
+//    ///   - option: The network option to set.
+//    /// - Throws: `FDBError` if the option cannot be set.
+//    public static func setNetworkOption(to value: Int, forOption option: FDB.NetworkOption) throws {
+//        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
+//    }
 }

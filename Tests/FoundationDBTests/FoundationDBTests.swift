@@ -22,16 +22,6 @@ import Testing
 
 @testable import FoundationDB
 
-extension FDBClient {
-    static func maybeInitialize() async throws {
-        if isInitialized {
-            return
-        }
-
-        try await initialize()
-    }
-}
-
 // Helper extension for Foundation-free string operations
 extension String {
     init(bytes: [UInt8]) {
@@ -74,7 +64,7 @@ extension TransactionProtocol {
         let beginSelector = FDB.KeySelector.firstGreaterOrEqual(beginKey)
         let endSelector = FDB.KeySelector.firstGreaterOrEqual(endKey)
         return getRange(
-            beginSelector: beginSelector, endSelector: endSelector, snapshot: snapshot
+            begin: beginSelector, end: endSelector, snapshot: snapshot
         )
     }
 
@@ -116,125 +106,77 @@ extension String {
 
 /// All tests that talk to the cluster. They share one key space (many clear the whole `test_` range),
 /// so they run one at a time rather than in parallel.
-@Suite("FoundationDB", .serialized)
+@Suite("FoundationDB", .serialized, .fdbTest)
 struct FoundationDBTests {
-    @Test("getValue test")
+    @Test("getValue test", .transactionTest)
     func testGetValue() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        let res1 = try await newTransaction.getValue(for: "test_nonexistent_key")
+        let transaction = TransactionTestTrait.tr!
+        let res1 = try await transaction.getValue(for: "test_nonexistent_key")
         #expect(res1 == nil, "Non-existent key should return nil")
 
-        newTransaction.setValue("world", for: "test_hello")
-        let res2 = try await newTransaction.getValue(for: "test_hello")
+        transaction.setValue("world", for: "test_hello")
+        let res2 = try await transaction.getValue(for: "test_hello")
         #expect(res2 == Array("world".utf8))
     }
 
-    @Test("setValue with byte arrays")
+    @Test("setValue with byte arrays", .transactionTest)
     func setValueBytes() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
         let key: FDB.Bytes = [UInt8]("test_byte_key".utf8)
         let value: FDB.Bytes = [UInt8]("test_byte_value".utf8)
 
-        newTransaction.setValue(value, for: key)
+        transaction.setValue(value, for: key)
 
-        let retrievedValue = try await newTransaction.getValue(for: key)
+        let retrievedValue = try await transaction.getValue(for: key)
         #expect(retrievedValue == value, "Retrieved value should match set value")
     }
 
-    @Test("setValue with strings")
+    @Test("setValue with strings", .transactionTest)
     func setValueStrings() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
         let key = "test_string_key"
         let value = "test_string_value"
-        newTransaction.setValue(value, for: key)
+        transaction.setValue(value, for: key)
 
-        let retrievedValue = try await newTransaction.getValue(for: key)
+        let retrievedValue = try await transaction.getValue(for: key)
         let expectedValue = [UInt8](value.utf8)
         #expect(retrievedValue == expectedValue, "Retrieved value should match set value")
     }
 
-    @Test("clear with byte arrays")
+    @Test("clear with byte arrays", .transactionTest)
     func clearBytes() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
         let key: FDB.Bytes = [UInt8]("test_clear_key".utf8)
         let value: FDB.Bytes = [UInt8]("test_clear_value".utf8)
 
-        newTransaction.setValue(value, for: key)
-        let retrievedValueBefore = try await newTransaction.getValue(for: key)
+        transaction.setValue(value, for: key)
+        let retrievedValueBefore = try await transaction.getValue(for: key)
         #expect(retrievedValueBefore == value, "Value should exist before clear")
 
-        newTransaction.clear(key: key)
-        let retrievedValueAfter = try await newTransaction.getValue(for: key)
+        transaction.clear(key: key)
+        let retrievedValueAfter = try await transaction.getValue(for: key)
         #expect(retrievedValueAfter == nil, "Value should be nil after clear")
     }
 
-    @Test("clear with strings")
+    @Test("clear with strings", .transactionTest)
     func clearStrings() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
         let key = "test_clear_string_key"
         let value = "test_clear_string_value"
 
-        newTransaction.setValue(value, for: key)
-        let retrievedValueBefore = try await newTransaction.getValue(for: key)
+        transaction.setValue(value, for: key)
+        let retrievedValueBefore = try await transaction.getValue(for: key)
         let expectedValue = [UInt8](value.utf8)
         #expect(retrievedValueBefore == expectedValue, "Value should exist before clear")
 
-        newTransaction.clear(key: key)
-        let retrievedValueAfter = try await newTransaction.getValue(for: key)
+        transaction.clear(key: key)
+        let retrievedValueAfter = try await transaction.getValue(for: key)
         #expect(retrievedValueAfter == nil, "Value should be nil after clear")
     }
 
-    @Test("clearRange with byte arrays")
+    @Test("clearRange with byte arrays", .transactionTest)
     func clearRangeBytes() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
         let key1: FDB.Bytes = [UInt8]("test_range_key_a".utf8)
         let key2: FDB.Bytes = [UInt8]("test_range_key_b".utf8)
         let key3: FDB.Bytes = [UInt8]("test_range_key_c".utf8)
@@ -243,38 +185,30 @@ struct FoundationDBTests {
         let beginKey: FDB.Bytes = [UInt8]("test_range_key_a".utf8)
         let endKey: FDB.Bytes = [UInt8]("test_range_key_c".utf8)
 
-        newTransaction.setValue(value, for: key1)
-        newTransaction.setValue(value, for: key2)
-        newTransaction.setValue(value, for: key3)
+        transaction.setValue(value, for: key1)
+        transaction.setValue(value, for: key2)
+        transaction.setValue(value, for: key3)
 
-        let value1Before = try await newTransaction.getValue(for: key1)
-        let value2Before = try await newTransaction.getValue(for: key2)
-        let value3Before = try await newTransaction.getValue(for: key3)
+        let value1Before = try await transaction.getValue(for: key1)
+        let value2Before = try await transaction.getValue(for: key2)
+        let value3Before = try await transaction.getValue(for: key3)
         #expect(value1Before == value, "Value1 should exist before clearRange")
         #expect(value2Before == value, "Value2 should exist before clearRange")
         #expect(value3Before == value, "Value3 should exist before clearRange")
 
-        newTransaction.clearRange(beginKey: beginKey, endKey: endKey)
+        transaction.clearRange(beginKey: beginKey, endKey: endKey)
 
-        let value1After = try await newTransaction.getValue(for: key1)
-        let value2After = try await newTransaction.getValue(for: key2)
-        let value3After = try await newTransaction.getValue(for: key3)
+        let value1After = try await transaction.getValue(for: key1)
+        let value2After = try await transaction.getValue(for: key2)
+        let value3After = try await transaction.getValue(for: key3)
         #expect(value1After == nil, "Value1 should be nil after clearRange")
         #expect(value2After == nil, "Value2 should be nil after clearRange")
         #expect(value3After == value, "Value3 should still exist (end key is exclusive)")
     }
 
-    @Test("clearRange with strings")
+    @Test("clearRange with strings", .transactionTest)
     func clearRangeStrings() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
         let key1 = "test_range_string_key_a"
         let key2 = "test_range_string_key_b"
         let key3 = "test_range_string_key_c"
@@ -283,23 +217,23 @@ struct FoundationDBTests {
         let beginKey = "test_range_string_key_a"
         let endKey = "test_range_string_key_c"
 
-        newTransaction.setValue(value, for: key1)
-        newTransaction.setValue(value, for: key2)
-        newTransaction.setValue(value, for: key3)
+        transaction.setValue(value, for: key1)
+        transaction.setValue(value, for: key2)
+        transaction.setValue(value, for: key3)
 
         let expectedValue = [UInt8](value.utf8)
-        let value1Before = try await newTransaction.getValue(for: key1)
-        let value2Before = try await newTransaction.getValue(for: key2)
-        let value3Before = try await newTransaction.getValue(for: key3)
+        let value1Before = try await transaction.getValue(for: key1)
+        let value2Before = try await transaction.getValue(for: key2)
+        let value3Before = try await transaction.getValue(for: key3)
         #expect(value1Before == expectedValue, "Value1 should exist before clearRange")
         #expect(value2Before == expectedValue, "Value2 should exist before clearRange")
         #expect(value3Before == expectedValue, "Value3 should exist before clearRange")
 
-        newTransaction.clearRange(beginKey: beginKey, endKey: endKey)
+        transaction.clearRange(beginKey: beginKey, endKey: endKey)
 
-        let value1After = try await newTransaction.getValue(for: key1)
-        let value2After = try await newTransaction.getValue(for: key2)
-        let value3After = try await newTransaction.getValue(for: key3)
+        let value1After = try await transaction.getValue(for: key1)
+        let value2After = try await transaction.getValue(for: key2)
+        let value3After = try await transaction.getValue(for: key3)
         #expect(value1After == nil, "Value1 should be nil after clearRange")
         #expect(value2After == nil, "Value2 should be nil after clearRange")
         #expect(value3After == expectedValue, "Value3 should still exist (end key is exclusive)")
@@ -307,212 +241,161 @@ struct FoundationDBTests {
 
     @Test("getKey with KeySelector")
     func getKeyWithKeySelector() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
+        try await database.run { transaction in
+            // Set up some test data
+            transaction.setValue("value1", for: "test_getkey_a")
+            transaction.setValue("value2", for: "test_getkey_b")
+            transaction.setValue("value3", for: "test_getkey_c")
+        }
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        // Set up some test data
-        newTransaction.setValue("value1", for: "test_getkey_a")
-        newTransaction.setValue("value2", for: "test_getkey_b")
-        newTransaction.setValue("value3", for: "test_getkey_c")
-        _ = try await newTransaction.commit()
-
-        let readTransaction = try database.createTransaction()
-        // Test getting key with KeySelector - firstGreaterOrEqual
-        let selector = FDB.KeySelector.firstGreaterOrEqual("test_getkey_b")
-        let resultKey = try await readTransaction.getKey(selector: selector)
-        let expectedKey = [UInt8]("test_getkey_b".utf8)
-        #expect(resultKey == expectedKey, "getKey with KeySelector should find exact key")
+        try await database.run { readTransaction in
+            // Test getting key with KeySelector - firstGreaterOrEqual
+            let selector = FDB.KeySelector.firstGreaterOrEqual("test_getkey_b")
+            let resultKey = try await readTransaction.getKey(selector: selector)
+            let expectedKey = [UInt8]("test_getkey_b".utf8)
+            #expect(resultKey == expectedKey, "getKey with KeySelector should find exact key")
+        }
     }
 
     @Test("getKey with different KeySelector methods")
     func getKeyWithDifferentSelectors() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
+        try await database.run { transaction in
+            transaction.setValue("value1", for: "test_selector_a")
+            transaction.setValue("value2", for: "test_selector_b")
+            transaction.setValue("value3", for: "test_selector_c")
+        }
 
-        let newTransaction = try database.createTransaction()
-        newTransaction.setValue("value1", for: "test_selector_a")
-        newTransaction.setValue("value2", for: "test_selector_b")
-        newTransaction.setValue("value3", for: "test_selector_c")
-        _ = try await newTransaction.commit()
+        try await database.run { readTransaction in
+            // Test firstGreaterOrEqual
+            let selectorGTE = FDB.KeySelector.firstGreaterOrEqual("test_selector_b")
+            let resultGTE = try await readTransaction.getKey(selector: selectorGTE)
+            #expect(
+                resultGTE == [UInt8]("test_selector_b".utf8), "firstGreaterOrEqual should find exact key"
+            )
 
-        let readTransaction = try database.createTransaction()
+            // Test firstGreaterThan
+            let selectorGT = FDB.KeySelector.firstGreaterThan("test_selector_b")
+            let resultGT = try await readTransaction.getKey(selector: selectorGT)
+            #expect(resultGT == [UInt8]("test_selector_c".utf8), "firstGreaterThan should find next key")
 
-        // Test firstGreaterOrEqual
-        let selectorGTE = FDB.KeySelector.firstGreaterOrEqual("test_selector_b")
-        let resultGTE = try await readTransaction.getKey(selector: selectorGTE)
-        #expect(
-            resultGTE == [UInt8]("test_selector_b".utf8), "firstGreaterOrEqual should find exact key"
-        )
+            // Test lastLessOrEqual
+            let selectorLTE = FDB.KeySelector.lastLessOrEqual("test_selector_b")
+            let resultLTE = try await readTransaction.getKey(selector: selectorLTE)
+            #expect(resultLTE == [UInt8]("test_selector_b".utf8), "lastLessOrEqual should find exact key")
 
-        // Test firstGreaterThan
-        let selectorGT = FDB.KeySelector.firstGreaterThan("test_selector_b")
-        let resultGT = try await readTransaction.getKey(selector: selectorGT)
-        #expect(resultGT == [UInt8]("test_selector_c".utf8), "firstGreaterThan should find next key")
-
-        // Test lastLessOrEqual
-        let selectorLTE = FDB.KeySelector.lastLessOrEqual("test_selector_b")
-        let resultLTE = try await readTransaction.getKey(selector: selectorLTE)
-        #expect(resultLTE == [UInt8]("test_selector_b".utf8), "lastLessOrEqual should find exact key")
-
-        // Test lastLessThan
-        let selectorLT = FDB.KeySelector.lastLessThan("test_selector_b")
-        let resultLT = try await readTransaction.getKey(selector: selectorLT)
-        #expect(resultLT == [UInt8]("test_selector_a".utf8), "lastLessThan should find previous key")
+            // Test lastLessThan
+            let selectorLT = FDB.KeySelector.lastLessThan("test_selector_b")
+            let resultLT = try await readTransaction.getKey(selector: selectorLT)
+            #expect(resultLT == [UInt8]("test_selector_a".utf8), "lastLessThan should find previous key")
+        }
     }
 
     @Test("getKey with Selectable protocol")
     func getKeyWithSelectable() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         let key: FDB.Bytes = [UInt8]("test_selectable_key".utf8)
         let value: FDB.Bytes = [UInt8]("test_selectable_value".utf8)
-        newTransaction.setValue(value, for: key)
-        _ = try await newTransaction.commit()
+        try await database.run { transaction in
+            transaction.setValue(value, for: key)
+        }
 
-        let readTransaction = try database.createTransaction()
+        try await database.run { readTransaction in
+            // Test with FDB.Bytes (which implements Selectable)
+            let resultWithKey = try await readTransaction.getKey(selector: key)
+            #expect(resultWithKey == key, "getKey with FDB.Bytes should work")
 
-        // Test with FDB.Bytes (which implements Selectable)
-        let resultWithKey = try await readTransaction.getKey(selector: key)
-        #expect(resultWithKey == key, "getKey with FDB.Bytes should work")
-
-        // Test with String (which implements Selectable)
-        let stringKey = "test_selectable_key"
-        let resultWithString = try await readTransaction.getKey(selector: stringKey)
-        #expect(resultWithString == key, "getKey with String should work")
+            // Test with String (which implements Selectable)
+            let stringKey = "test_selectable_key"
+            let resultWithString = try await readTransaction.getKey(selector: stringKey)
+            #expect(resultWithString == key, "getKey with String should work")
+        }
     }
 
     @Test("commit transaction")
     func testCommit() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        newTransaction.setValue("test_commit_value", for: "test_commit_key")
-        let commitResult = try await newTransaction.commit()
-        #expect(commitResult == true, "Commit should return true on success")
+        try await database.withTransaction { transaction in
+            transaction.setValue("test_commit_value", for: "test_commit_key")
+            let commitResult = try await transaction.commit()
+            #expect(commitResult == true, "Commit should return true on success")
+        }
 
         // Verify the value was committed by reading in a new transaction
-        let readTransaction = try database.createTransaction()
-        let retrievedValue = try await readTransaction.getValue(for: "test_commit_key")
-        let expectedValue = [UInt8]("test_commit_value".utf8)
-        #expect(
-            retrievedValue == expectedValue, "Committed value should be readable in new transaction"
-        )
+        try await database.withTransaction { readTransaction in
+            let retrievedValue = try await readTransaction.getValue(for: "test_commit_key")
+            let expectedValue = [UInt8]("test_commit_value".utf8)
+            #expect(
+                retrievedValue == expectedValue, "Committed value should be readable in new transaction"
+            )
+        }
     }
 
-    // @Test("getVersionstamp")
-    // func testGetVersionstamp() async throws {
-    //     try await FDBClient.maybeInitialize()
-    //     let database = try FDBClient.openDatabase()
-    //     let transaction = try database.createTransaction()
+    @Test("getVersionstamp", .transactionTest)
+    func testGetVersionstamp() async throws {
+        let transaction = TransactionTestTrait.tr!
+        transaction.setValue("test_versionstamp_value", for: "test_versionstamp_key")
+        async let vsFuture = transaction.getVersionstamp()
+        try await Task.sleep(nanoseconds: 10_000_000) // 10 ms
+        #expect(try await transaction.commit())
 
-    //     // Clear test key range
-    //     transaction.clearRange(beginKey: "test_", endKey: "test`")
-    //     _ = try await transaction.commit()
-
-    //     let newTransaction = try database.createTransaction()
-    //     newTransaction.setValue("test_versionstamp_value", for: "test_versionstamp_key")
-    //     let versionstamp = try await newTransaction.getVersionstamp()
-    //     #expect(versionstamp != nil, "Versionstamp should not be nil")
-    //     #expect(versionstamp?.count == 10, "Versionstamp should be 10 bytes")
-    // }
+        let versionstamp = try await vsFuture
+        #expect(versionstamp != nil, "Versionstamp should not be nil")
+        #expect(versionstamp?.count == 10, "Versionstamp should be 10 bytes")
+    }
 
     @Test("cancel transaction")
     func testCancel() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
+        try await database.withTransaction { transaction in
+            transaction.setValue("test_cancel_value", for: "test_cancel_key")
+            transaction.cancel()
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        newTransaction.setValue("test_cancel_value", for: "test_cancel_key")
-        newTransaction.cancel()
-
-        // After canceling, operations should fail
-        do {
-            _ = try await newTransaction.getValue(for: "test_cancel_key")
-            #expect(Bool(false), "Operations should fail after cancel")
-        } catch {
-            // Expected to throw an error
-            #expect(error is FDBError, "Should throw FDBError after cancel")
+            // After canceling, operations should fail
+            do {
+                _ = try await transaction.getValue(for: "test_cancel_key")
+                #expect(Bool(false), "Operations should fail after cancel")
+            } catch {
+                // Expected to throw an error
+                #expect(error is FDBError, "Should throw FDBError after cancel")
+            }
         }
     }
 
     @Test("setReadVersion and getReadVersion")
     func readVersion() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        let testVersion: Int64 = 12345
-        newTransaction.setReadVersion(testVersion)
-        let retrievedVersion = try await newTransaction.getReadVersion()
-        #expect(retrievedVersion == testVersion, "Retrieved read version should match set version")
+        let database = FDBTestTrait.db!
+        try await database.withTransaction { transaction in
+            let testVersion: Int64 = 12345
+            transaction.setReadVersion(testVersion)
+            let retrievedVersion = try await transaction.getReadVersion()
+            #expect(retrievedVersion == testVersion, "Retrieved read version should match set version")
+        }
     }
 
     @Test("read version with snapshot read")
     func readVersionSnapshot() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
+        try await database.withTransaction { transaction in
+            // Set a specific read version
+            let testVersion: Int64 = 98765
+            transaction.setReadVersion(testVersion)
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        // Set a specific read version
-        let testVersion: Int64 = 98765
-        newTransaction.setReadVersion(testVersion)
-
-        // Test snapshot read with the version
-        newTransaction.setValue("test_snapshot_value", for: "test_snapshot_key")
-        let value = try await newTransaction.getValue(for: "test_snapshot_key", snapshot: true)
-        #expect(value != nil, "Snapshot read should work with set read version")
+            // Test snapshot read with the version
+            transaction.setValue("test_snapshot_value", for: "test_snapshot_key")
+            let value = try await transaction.getValue(for: "test_snapshot_key", snapshot: true)
+            #expect(value != nil, "Snapshot read should work with set read version")
+        }
     }
 
     @Test("getRange with byte arrays")
     func getRangeBytes() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         // Set up test data with byte arrays
         let key1: FDB.Bytes = [UInt8]("test_byte_range_001".utf8)
         let key2: FDB.Bytes = [UInt8]("test_byte_range_002".utf8)
@@ -521,86 +404,76 @@ struct FoundationDBTests {
         let value2: FDB.Bytes = [UInt8]("byte_value2".utf8)
         let value3: FDB.Bytes = [UInt8]("byte_value3".utf8)
 
-        newTransaction.setValue(value1, for: key1)
-        newTransaction.setValue(value2, for: key2)
-        newTransaction.setValue(value3, for: key3)
-        _ = try await newTransaction.commit()
+        try await database.run { transaction in
+            transaction.setValue(value1, for: key1)
+            transaction.setValue(value2, for: key2)
+            transaction.setValue(value3, for: key3)
+        }
 
         // Test range query with byte arrays
-        let readTransaction = try database.createTransaction()
-        let beginKey: FDB.Bytes = [UInt8]("test_byte_range_001".utf8)
-        let endKey: FDB.Bytes = [UInt8]("test_byte_range_003".utf8)
-        let result = try await readTransaction.getRangeNative(beginKey: beginKey, endKey: endKey, limit: 0, snapshot: false)
+        try await database.run { readTransaction in
+            let beginKey: FDB.Bytes = [UInt8]("test_byte_range_001".utf8)
+            let endKey: FDB.Bytes = [UInt8]("test_byte_range_003".utf8)
+            let result = try await readTransaction.getRangeNative(beginKey: beginKey, endKey: endKey, limit: 0, snapshot: false)
 
-        #expect(!result.more)
-        try #require(
-            result.records.count == 2, "Should return 2 key-value pairs (end key is exclusive)"
-        )
+            #expect(!result.more)
+            try #require(
+                result.records.count == 2, "Should return 2 key-value pairs (end key is exclusive)"
+            )
 
-        // Sort results by key for predictable testing
-        let sortedResults = result.records.sorted { $0.0.lexicographicallyPrecedes($1.0) }
-        #expect(sortedResults[0].0 == key1, "First key should match key1")
-        #expect(sortedResults[0].1 == value1, "First value should match value1")
-        #expect(sortedResults[1].0 == key2, "Second key should match key2")
-        #expect(sortedResults[1].1 == value2, "Second value should match value2")
+            // Sort results by key for predictable testing
+            let sortedResults = result.records.sorted { $0.0.lexicographicallyPrecedes($1.0) }
+            #expect(sortedResults[0].0 == key1, "First key should match key1")
+            #expect(sortedResults[0].1 == value1, "First value should match value1")
+            #expect(sortedResults[1].0 == key2, "Second key should match key2")
+            #expect(sortedResults[1].1 == value2, "Second value should match value2")
+        }
     }
 
     @Test("getRange with limit")
     func getRangeWithLimit() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        // Set up test data with more entries
-        for i in 1 ... 10 {
-            let key = "test_limit_key_" + String.padded(i)
-            let value = "limit_value\(i)"
-            newTransaction.setValue(value, for: key)
+        try await database.run { transaction in
+            // Set up test data with more entries
+            for i in 1 ... 10 {
+                let key = "test_limit_key_" + String.padded(i)
+                let value = "limit_value\(i)"
+                transaction.setValue(value, for: key)
+            }
         }
-        _ = try await newTransaction.commit()
 
         // Test with limit
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getRangeNative(
-            beginKey: "test_limit_key_001", endKey: "test_limit_key_999", limit: 3, snapshot: false
-        )
-        #expect(result.records.count == 3, "Should return exactly 3 key-value pairs due to limit")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getRangeNative(
+                beginKey: "test_limit_key_001", endKey: "test_limit_key_999", limit: 3, snapshot: false
+            )
+            #expect(result.records.count == 3, "Should return exactly 3 key-value pairs due to limit")
 
-        // Verify we got the first 3 keys
-        let sortedResults = result.records.sorted { String(bytes: $0.0) < String(bytes: $1.0) }
+            // Verify we got the first 3 keys
+            let sortedResults = result.records.sorted { String(bytes: $0.0) < String(bytes: $1.0) }
 
-        #expect(
-            String(bytes: sortedResults[0].0) == "test_limit_key_001",
-            "First key should be test_limit_key_001"
-        )
-        #expect(
-            String(bytes: sortedResults[1].0) == "test_limit_key_002",
-            "Second key should be test_limit_key_002"
-        )
-        #expect(
-            String(bytes: sortedResults[2].0) == "test_limit_key_003",
-            "Third key should be test_limit_key_003"
-        )
+            #expect(
+                String(bytes: sortedResults[0].0) == "test_limit_key_001",
+                "First key should be test_limit_key_001"
+            )
+            #expect(
+                String(bytes: sortedResults[1].0) == "test_limit_key_002",
+                "Second key should be test_limit_key_002"
+            )
+            #expect(
+                String(bytes: sortedResults[2].0) == "test_limit_key_003",
+                "Third key should be test_limit_key_003"
+            )
+        }
     }
 
-    @Test("getRange empty range")
+    @Test("getRange empty range", .transactionTest)
     func getRangeEmpty() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         // Test empty range
-        let result = try await newTransaction.getRangeNative(
+        let result = try await transaction.getRangeNative(
             beginKey: "test_empty_start", endKey: "test_empty_end"
         )
 
@@ -611,15 +484,8 @@ struct FoundationDBTests {
 
     @Test("getRangeNative with KeySelectors - firstGreaterOrEqual")
     func getRangeNativeWithKeySelectors() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         // Set up test data
         let key1: FDB.Bytes = [UInt8]("test_selector_001".utf8)
         let key2: FDB.Bytes = [UInt8]("test_selector_002".utf8)
@@ -628,153 +494,133 @@ struct FoundationDBTests {
         let value2: FDB.Bytes = [UInt8]("selector_value2".utf8)
         let value3: FDB.Bytes = [UInt8]("selector_value3".utf8)
 
-        newTransaction.setValue(value1, for: key1)
-        newTransaction.setValue(value2, for: key2)
-        newTransaction.setValue(value3, for: key3)
-        _ = try await newTransaction.commit()
+        try await database.run { transaction in
+            transaction.setValue(value1, for: key1)
+            transaction.setValue(value2, for: key2)
+            transaction.setValue(value3, for: key3)
+        }
 
         // Test with KeySelectors using firstGreaterOrEqual
-        let readTransaction = try database.createTransaction()
-        let beginSelector = FDB.KeySelector.firstGreaterOrEqual(key1)
-        let endSelector = FDB.KeySelector.firstGreaterOrEqual(key3)
-        let result = try await readTransaction.getRangeNative(
-            beginSelector: beginSelector, endSelector: endSelector
-        )
+        try await database.run { readTransaction in
+            let beginSelector = FDB.KeySelector.firstGreaterOrEqual(key1)
+            let endSelector = FDB.KeySelector.firstGreaterOrEqual(key3)
+            let result = try await readTransaction.getRangeNative(
+                beginSelector: beginSelector, endSelector: endSelector
+            )
 
-        #expect(!result.more)
-        try #require(
-            result.records.count == 2, "Should return 2 key-value pairs (end selector is exclusive)"
-        )
+            #expect(!result.more)
+            try #require(
+                result.records.count == 2, "Should return 2 key-value pairs (end selector is exclusive)"
+            )
 
-        // Sort results by key for predictable testing
-        let sortedResults = result.records.sorted { $0.0.lexicographicallyPrecedes($1.0) }
-        #expect(sortedResults[0].0 == key1, "First key should match key1")
-        #expect(sortedResults[0].1 == value1, "First value should match value1")
-        #expect(sortedResults[1].0 == key2, "Second key should match key2")
-        #expect(sortedResults[1].1 == value2, "Second value should match value2")
+            // Sort results by key for predictable testing
+            let sortedResults = result.records.sorted { $0.0.lexicographicallyPrecedes($1.0) }
+            #expect(sortedResults[0].0 == key1, "First key should match key1")
+            #expect(sortedResults[0].1 == value1, "First value should match value1")
+            #expect(sortedResults[1].0 == key2, "Second key should match key2")
+            #expect(sortedResults[1].1 == value2, "Second value should match value2")
+        }
     }
 
     @Test("getRange with KeySelectors - String keys")
     func getRangeWithStringSelectorKeys() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        // Set up test data with string keys
-        newTransaction.setValue("str_value1", for: "test_str_selector_001")
-        newTransaction.setValue("str_value2", for: "test_str_selector_002")
-        newTransaction.setValue("str_value3", for: "test_str_selector_003")
-        _ = try await newTransaction.commit()
+        try await database.run { transaction in
+            // Set up test data with string keys
+            transaction.setValue("str_value1", for: "test_str_selector_001")
+            transaction.setValue("str_value2", for: "test_str_selector_002")
+            transaction.setValue("str_value3", for: "test_str_selector_003")
+        }
 
         // Test with String-based KeySelectors
-        let readTransaction = try database.createTransaction()
-        let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_str_selector_001")
-        let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_str_selector_003")
-        let result = try await readTransaction.getRangeNative(
-            beginSelector: beginSelector, endSelector: endSelector
-        )
+        try await database.run { readTransaction in
+            let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_str_selector_001")
+            let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_str_selector_003")
+            let result = try await readTransaction.getRangeNative(
+                beginSelector: beginSelector, endSelector: endSelector
+            )
 
-        #expect(!result.more)
-        try #require(result.records.count == 2, "Should return 2 key-value pairs")
+            #expect(!result.more)
+            try #require(result.records.count == 2, "Should return 2 key-value pairs")
 
-        // Convert back to strings for easier testing
-        let keys = result.records.map { String(bytes: $0.0) }.sorted()
-        _ = result.records.map { String(bytes: $0.1) } // values not used in this test
+            // Convert back to strings for easier testing
+            let keys = result.records.map { String(bytes: $0.0) }.sorted()
+            _ = result.records.map { String(bytes: $0.1) } // values not used in this test
 
-        #expect(keys.contains("test_str_selector_001"), "Should contain first key")
-        #expect(keys.contains("test_str_selector_002"), "Should contain second key")
-        #expect(!keys.contains("test_str_selector_003"), "Should not contain end key (exclusive)")
+            #expect(keys.contains("test_str_selector_001"), "Should contain first key")
+            #expect(keys.contains("test_str_selector_002"), "Should contain second key")
+            #expect(!keys.contains("test_str_selector_003"), "Should not contain end key (exclusive)")
+        }
     }
 
     @Test("getRange with Selectable protocol - mixed types")
     func getRangeWithSelectable() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
-        // Set up test data
-        newTransaction.setValue("mixed_value1", for: "test_mixed_001")
-        newTransaction.setValue("mixed_value2", for: "test_mixed_002")
-        newTransaction.setValue("mixed_value3", for: "test_mixed_003")
-        _ = try await newTransaction.commit()
+        try await database.run { transaction in
+            // Set up test data
+            transaction.setValue("mixed_value1", for: "test_mixed_001")
+            transaction.setValue("mixed_value2", for: "test_mixed_002")
+            transaction.setValue("mixed_value3", for: "test_mixed_003")
+        }
 
         // Test using the general Selectable protocol with mixed key types
-        let readTransaction = try database.createTransaction()
-        let beginKey: FDB.Bytes = [UInt8]("test_mixed_001".utf8)
-        let endKey = [UInt8]("test_mixed_003".utf8)
-        let result = try await readTransaction.getRangeNative(beginKey: beginKey, endKey: endKey, limit: 0, snapshot: false)
+        try await database.run { readTransaction in
+            let beginKey: FDB.Bytes = [UInt8]("test_mixed_001".utf8)
+            let endKey = [UInt8]("test_mixed_003".utf8)
+            let result = try await readTransaction.getRangeNative(beginKey: beginKey, endKey: endKey, limit: 0, snapshot: false)
 
-        #expect(!result.more)
-        try #require(result.records.count == 2, "Should return 2 key-value pairs")
+            #expect(!result.more)
+            try #require(result.records.count == 2, "Should return 2 key-value pairs")
 
-        let keys = result.records.map { String(bytes: $0.0) }.sorted()
-        #expect(keys.contains("test_mixed_001"), "Should contain first key")
-        #expect(keys.contains("test_mixed_002"), "Should contain second key")
+            let keys = result.records.map { String(bytes: $0.0) }.sorted()
+            #expect(keys.contains("test_mixed_001"), "Should contain first key")
+            #expect(keys.contains("test_mixed_002"), "Should contain second key")
+        }
     }
 
     @Test("KeySelector static methods with different offsets")
     func keySelectorMethods() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         // Set up test data
-        newTransaction.setValue("offset_value1", for: "test_offset_001")
-        newTransaction.setValue("offset_value2", for: "test_offset_002")
-        newTransaction.setValue("offset_value3", for: "test_offset_003")
-        _ = try await newTransaction.commit()
+        try await database.run { transaction in
+            transaction.setValue("offset_value1", for: "test_offset_001")
+            transaction.setValue("offset_value2", for: "test_offset_002")
+            transaction.setValue("offset_value3", for: "test_offset_003")
+        }
 
-        let readTransaction = try database.createTransaction()
+        try await database.run { readTransaction in
+            // Test firstGreaterThan vs firstGreaterOrEqual
+            let beginSelectorGTE = FDB.KeySelector.firstGreaterOrEqual("test_offset_002")
+            let beginSelectorGT = FDB.KeySelector.firstGreaterThan("test_offset_002")
+            let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_offset_999")
 
-        // Test firstGreaterThan vs firstGreaterOrEqual
-        let beginSelectorGTE = FDB.KeySelector.firstGreaterOrEqual("test_offset_002")
-        let beginSelectorGT = FDB.KeySelector.firstGreaterThan("test_offset_002")
-        let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_offset_999")
+            let resultGTE = try await readTransaction.getRangeNative(
+                beginSelector: beginSelectorGTE, endSelector: endSelector
+            )
+            let resultGT = try await readTransaction.getRangeNative(
+                beginSelector: beginSelectorGT, endSelector: endSelector
+            )
 
-        let resultGTE = try await readTransaction.getRangeNative(
-            beginSelector: beginSelectorGTE, endSelector: endSelector
-        )
-        let resultGT = try await readTransaction.getRangeNative(
-            beginSelector: beginSelectorGT, endSelector: endSelector
-        )
+            // firstGreaterOrEqual should include test_offset_002
+            let keysGTE = resultGTE.records.map { String(bytes: $0.0) }.sorted()
+            #expect(keysGTE.contains("test_offset_002"), "firstGreaterOrEqual should include the key")
 
-        // firstGreaterOrEqual should include test_offset_002
-        let keysGTE = resultGTE.records.map { String(bytes: $0.0) }.sorted()
-        #expect(keysGTE.contains("test_offset_002"), "firstGreaterOrEqual should include the key")
-
-        // firstGreaterThan should exclude test_offset_002 and start from test_offset_003
-        let keysGT = resultGT.records.map { String(bytes: $0.0) }.sorted()
-        #expect(!keysGT.contains("test_offset_002"), "firstGreaterThan should exclude the key")
-        #expect(keysGT.contains("test_offset_003"), "firstGreaterThan should include next key")
+            // firstGreaterThan should exclude test_offset_002 and start from test_offset_003
+            let keysGT = resultGT.records.map { String(bytes: $0.0) }.sorted()
+            #expect(!keysGT.contains("test_offset_002"), "firstGreaterThan should exclude the key")
+            #expect(keysGT.contains("test_offset_003"), "firstGreaterThan should include next key")
+        }
     }
 
-    @Test("withTransaction success")
-    func withTransactionSuccess() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range first
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await clearTransaction.commit()
+    @Test("run success")
+    func runSuccess() async throws {
+        let database = FDBTestTrait.db!
 
         // Test successful withTransaction
-        let result = try await database.withTransaction { transaction in
+        let result = try await database.run { transaction in
             transaction.setValue("success_value", for: "test_with_transaction_key")
             return "operation_completed"
         }
@@ -782,124 +628,100 @@ struct FoundationDBTests {
         #expect(result == "operation_completed", "withTransaction should return the operation result")
 
         // Verify the value was committed
-        let verifyTransaction = try database.createTransaction()
-        let retrievedValue = try await verifyTransaction.getValue(for: "test_with_transaction_key")
-        let expectedValue = [UInt8]("success_value".utf8)
-        #expect(retrievedValue == expectedValue, "Value should be committed after withTransaction")
+        try await database.run { verifyTransaction in
+            let retrievedValue = try await verifyTransaction.getValue(for: "test_with_transaction_key")
+            let expectedValue = [UInt8]("success_value".utf8)
+            #expect(retrievedValue == expectedValue, "Value should be committed after withTransaction")
+        }
     }
 
-    @Test("withTransaction with exception in operation")
-    func withTransactionException() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range first
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await clearTransaction.commit()
+    @Test("run with exception in operation")
+    func runException() async throws {
+        let database = FDBTestTrait.db!
 
         struct TestError: Error {}
 
-        do {
-            _ = try await database.withTransaction { transaction in
+        await #expect(throws: TestError.self) {
+            try await database.run { transaction in
                 transaction.setValue("exception_value", for: "test_with_transaction_exception")
                 throw TestError()
             }
-            #expect(Bool(false), "withTransaction should propagate thrown exceptions")
-        } catch is TestError {
-            // Expected behavior
-        } catch {
-            #expect(Bool(false), "Should catch TestError, got \(error)")
         }
 
         // Verify the value was NOT committed due to exception
-        let verifyTransaction = try database.createTransaction()
-        let retrievedValue = try await verifyTransaction.getValue(
-            for: "test_with_transaction_exception")
-        #expect(retrievedValue == nil, "Value should not be committed when exception occurs")
+        try await database.withTransaction { verifyTransaction in
+            let retrievedValue = try await verifyTransaction.getValue(
+                for: "test_with_transaction_exception")
+            #expect(retrievedValue == nil, "Value should not be committed when exception occurs")
+        }
     }
 
-    @Test("withTransaction with non-retryable error")
-    func withTransactionNonRetryableError() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
+    @Test("run with non-retryable error")
+    func runNonRetryableError() async throws {
+        let database = FDBTestTrait.db!
 
-        // Clear test key range first
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await clearTransaction.commit()
-
-        do {
-            _ = try await database.withTransaction { transaction in
+        let fdbError = try await #require(throws: FDBError.self) {
+            try await database.withTransaction { transaction in
                 transaction.setValue("non_retryable_value", for: "test_with_transaction_non_retryable")
                 // Throw a non-retryable FDB error (transaction_cancelled)
                 throw FDBError(.transactionCancelled)
             }
-            #expect(Bool(false), "withTransaction should propagate non-retryable errors")
-        } catch let error as FDBError {
-            #expect(
-                error.code == FDBErrorCode.transactionCancelled.rawValue,
-                "Should propagate the exact FDBError"
-            )
-            #expect(!error.isRetryable, "Error should be non-retryable")
-        } catch {
-            #expect(Bool(false), "Should catch FDBError, got \(error)")
         }
+        #expect(
+            fdbError.code == FDBErrorCode.transactionCancelled.rawValue,
+            "Should propagate the exact FDBError"
+        )
+        #expect(!fdbError.isRetryable, "Error should be non-retryable")
     }
 
     @Test("withTransaction returns value from operation")
-    func withTransactionReturnValue() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range first
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await clearTransaction.commit()
+    func runReturnValue() async throws {
+        let database = FDBTestTrait.db!
 
         // Test that withTransaction returns the correct value
-        let stringResult = try await database.withTransaction { transaction in
+        let stringResult = try await database.run { transaction in
             transaction.setValue("return_test_value", for: "test_return_key")
             return "success"
         }
         #expect(stringResult == "success", "Should return string value from operation")
 
-        let intResult = try await database.withTransaction { transaction in
+        let intResult = try await database.run { transaction in
             transaction.setValue("return_test_value2", for: "test_return_key2")
             return 42
         }
         #expect(intResult == 42, "Should return integer value from operation")
 
-        let arrayResult = try await database.withTransaction { transaction in
+        let arrayResult = try await database.run { transaction in
             try await transaction.getValue(for: "test_return_key")
         }
         let expectedValue = [UInt8]("return_test_value".utf8)
         #expect(arrayResult == expectedValue, "Should return retrieved value from operation")
     }
 
-    @Test("withTransaction Sendable compliance")
-    func withTransactionSendable() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range first
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await clearTransaction.commit()
+    @Test("run Sendable compliance")
+    func runSendable() async throws {
+        let database = FDBTestTrait.db!
 
         // Test with Sendable types
         struct SendableData: Sendable {
-            let id: Int
-            let name: String
+            var id: Int
+            var name: String
+
+            mutating func inc() {
+                id += 1
+            }
         }
 
+        var sd = SendableData(id: 123, name: "test")
         let result = try await database.withTransaction { transaction in
-            transaction.setValue("sendable_value", for: "test_sendable_key")
-            return SendableData(id: 123, name: "test")
+            sd.inc()
+            transaction.setValue(sd.name, for: "test_sendable_key")
+            return sd
         }
 
-        #expect(result.id == 123, "Should return sendable struct with correct id")
-        #expect(result.name == "test", "Should return sendable struct with correct name")
+        #expect(sd.id == 124, "Should return sendable struct with correct id")
+        #expect(result.id == 124, "Should increment  return sendable struct with correct id")
+        #expect(sd.name == "test", "Should return sendable struct with correct name")
     }
 
     @Test("FDBError isRetryable property")
@@ -936,287 +758,224 @@ struct FoundationDBTests {
 
     @Test("atomic operation ADD")
     func atomicOpAdd() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         let key: FDB.Bytes = [UInt8]("test_atomic_add".utf8)
+        try await database.run { transaction in
+            // Initial value: little-endian 64-bit integer 10
+            let initialValue: FDB.Bytes = withUnsafeBytes(of: Int64(10).littleEndian) { Array($0) }
+            transaction.setValue(initialValue, for: key)
 
-        // Initial value: little-endian 64-bit integer 10
-        let initialValue: FDB.Bytes = withUnsafeBytes(of: Int64(10).littleEndian) { Array($0) }
-        newTransaction.setValue(initialValue, for: key)
-
-        // Add 5 using atomic operation
-        let addValue: FDB.Bytes = withUnsafeBytes(of: Int64(5).littleEndian) { Array($0) }
-        newTransaction.atomicOp(key: key, param: addValue, mutationType: .add)
-
-        _ = try await newTransaction.commit()
+            // Add 5 using atomic operation
+            let addValue: FDB.Bytes = withUnsafeBytes(of: Int64(5).littleEndian) { Array($0) }
+            transaction.atomicOp(key: key, param: addValue, mutationType: .add)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
 
-        let resultValue = result!.withUnsafeBytes { $0.load(as: Int64.self) }
-        #expect(Int64(littleEndian: resultValue) == 15, "10 + 5 should equal 15")
+            let resultValue = result!.withUnsafeBytes { $0.load(as: Int64.self) }
+            #expect(Int64(littleEndian: resultValue) == 15, "10 + 5 should equal 15")
+        }
     }
 
     @Test("atomic operation BIT_AND")
     func atomicOpBitAnd() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         let key: FDB.Bytes = [UInt8]("test_atomic_and".utf8)
 
-        // Initial value: 0xFF (255)
-        let initialValue: FDB.Bytes = [0xFF]
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: 0xFF (255)
+            let initialValue: FDB.Bytes = [0xFF]
+            transaction.setValue(initialValue, for: key)
 
-        // AND with 0x0F (15)
-        let andValue: FDB.Bytes = [0x0F]
-        newTransaction.atomicOp(key: key, param: andValue, mutationType: .bitAnd)
-
-        _ = try await newTransaction.commit()
+            // AND with 0x0F (15)
+            let andValue: FDB.Bytes = [0x0F]
+            transaction.atomicOp(key: key, param: andValue, mutationType: .bitAnd)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
-
-        #expect(result! == [0x0F], "0xFF AND 0x0F should equal 0x0F")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
+            #expect(result! == [0x0F], "0xFF AND 0x0F should equal 0x0F")
+        }
     }
 
     @Test("atomic operation BIT_OR")
     func atomicOpBitOr() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         let key: FDB.Bytes = [UInt8]("test_atomic_or".utf8)
 
-        // Initial value: 0x0F (15)
-        let initialValue: FDB.Bytes = [0x0F]
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: 0x0F (15)
+            let initialValue: FDB.Bytes = [0x0F]
+            transaction.setValue(initialValue, for: key)
 
-        // OR with 0xF0 (240)
-        let orValue: FDB.Bytes = [0xF0]
-        newTransaction.atomicOp(key: key, param: orValue, mutationType: .bitOr)
+            // OR with 0xF0 (240)
+            let orValue: FDB.Bytes = [0xF0]
+            transaction.atomicOp(key: key, param: orValue, mutationType: .bitOr)
+        }
 
-        _ = try await newTransaction.commit()
-
-        // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
-
-        #expect(result! == [0xFF], "0x0F OR 0xF0 should equal 0xFF")
+        try await database.run { readTransaction in
+            // Verify result
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
+            #expect(result! == [0xFF], "0x0F OR 0xF0 should equal 0xFF")
+        }
     }
 
     @Test("atomic operation BIT_XOR")
     func atomicOpBitXor() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
 
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
         let key: FDB.Bytes = [UInt8]("test_atomic_xor".utf8)
 
-        // Initial value: 0xFF (255)
-        let initialValue: FDB.Bytes = [0xFF]
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: 0xFF (255)
+            let initialValue: FDB.Bytes = [0xFF]
+            transaction.setValue(initialValue, for: key)
 
-        // XOR with 0x0F (15)
-        let xorValue: FDB.Bytes = [0x0F]
-        newTransaction.atomicOp(key: key, param: xorValue, mutationType: .bitXor)
+            // XOR with 0x0F (15)
+            let xorValue: FDB.Bytes = [0x0F]
+            transaction.atomicOp(key: key, param: xorValue, mutationType: .bitXor)
+        }
 
-        _ = try await newTransaction.commit()
-
-        // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
-
-        #expect(result! == [0xF0], "0xFF XOR 0x0F should equal 0xF0")
+        try await database.run { readTransaction in
+            // Verify result
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
+            #expect(result! == [0xF0], "0xFF XOR 0x0F should equal 0xF0")
+        }
     }
 
     @Test("atomic operation MAX")
     func atomicOpMax() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
         let key: FDB.Bytes = [UInt8]("test_atomic_max".utf8)
 
-        // Initial value: little-endian 64-bit integer 10
-        let initialValue: FDB.Bytes = withUnsafeBytes(of: Int64(10).littleEndian) { Array($0) }
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: little-endian 64-bit integer 10
+            let initialValue: FDB.Bytes = withUnsafeBytes(of: Int64(10).littleEndian) { Array($0) }
+            transaction.setValue(initialValue, for: key)
 
-        // Max with 15
-        let maxValue: FDB.Bytes = withUnsafeBytes(of: Int64(15).littleEndian) { Array($0) }
-        newTransaction.atomicOp(key: key, param: maxValue, mutationType: .max)
-
-        _ = try await newTransaction.commit()
+            // Max with 15
+            let maxValue: FDB.Bytes = withUnsafeBytes(of: Int64(15).littleEndian) { Array($0) }
+            transaction.atomicOp(key: key, param: maxValue, mutationType: .max)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
 
-        let resultValue = result!.withUnsafeBytes { $0.load(as: Int64.self) }
-        #expect(Int64(littleEndian: resultValue) == 15, "max(10, 15) should equal 15")
+            let resultValue = result!.withUnsafeBytes { $0.load(as: Int64.self) }
+            #expect(Int64(littleEndian: resultValue) == 15, "max(10, 15) should equal 15")
+        }
     }
 
     @Test("atomic operation MIN")
     func atomicOpMin() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
         let key: FDB.Bytes = [UInt8]("test_atomic_min".utf8)
 
-        // Initial value: little-endian 64-bit integer 10
-        let initialValue: FDB.Bytes = withUnsafeBytes(of: Int64(10).littleEndian) { Array($0) }
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: little-endian 64-bit integer 10
+            let initialValue: FDB.Bytes = withUnsafeBytes(of: Int64(10).littleEndian) { Array($0) }
+            transaction.setValue(initialValue, for: key)
 
-        // Min with 5
-        let minValue: FDB.Bytes = withUnsafeBytes(of: Int64(5).littleEndian) { Array($0) }
-        newTransaction.atomicOp(key: key, param: minValue, mutationType: .min)
-
-        _ = try await newTransaction.commit()
+            // Min with 5
+            let minValue: FDB.Bytes = withUnsafeBytes(of: Int64(5).littleEndian) { Array($0) }
+            transaction.atomicOp(key: key, param: minValue, mutationType: .min)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
 
-        let resultValue = result!.withUnsafeBytes { $0.load(as: Int64.self) }
-        #expect(Int64(littleEndian: resultValue) == 5, "min(10, 5) should equal 5")
+            let resultValue = result!.withUnsafeBytes { $0.load(as: Int64.self) }
+            #expect(Int64(littleEndian: resultValue) == 5, "min(10, 5) should equal 5")
+        }
     }
 
     @Test("atomic operation APPEND_IF_FITS")
     func atomicOpAppendIfFits() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
         let key: FDB.Bytes = [UInt8]("test_atomic_append".utf8)
 
-        // Initial value: "Hello"
-        let initialValue: FDB.Bytes = [UInt8]("Hello".utf8)
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: "Hello"
+            let initialValue: FDB.Bytes = [UInt8]("Hello".utf8)
+            transaction.setValue(initialValue, for: key)
 
-        // Append " World"
-        let appendValue: FDB.Bytes = [UInt8](" World".utf8)
-        newTransaction.atomicOp(key: key, param: appendValue, mutationType: .appendIfFits)
-
-        _ = try await newTransaction.commit()
+            // Append " World"
+            let appendValue: FDB.Bytes = [UInt8](" World".utf8)
+            transaction.atomicOp(key: key, param: appendValue, mutationType: .appendIfFits)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
 
-        let resultString = String(bytes: result!)
-        #expect(resultString == "Hello World", "Should append ' World' to 'Hello'")
+            let resultString = String(bytes: result!)
+            #expect(resultString == "Hello World", "Should append ' World' to 'Hello'")
+        }
     }
 
     @Test("atomic operation BYTE_MIN")
     func atomicOpByteMin() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
         let key: FDB.Bytes = [UInt8]("test_atomic_byte_min".utf8)
 
-        // Initial value: "zebra"
-        let initialValue: FDB.Bytes = [UInt8]("zebra".utf8)
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: "zebra"
+            let initialValue: FDB.Bytes = [UInt8]("zebra".utf8)
+            transaction.setValue(initialValue, for: key)
 
-        // Compare with "apple" (lexicographically smaller)
-        let compareValue: FDB.Bytes = [UInt8]("apple".utf8)
-        newTransaction.atomicOp(key: key, param: compareValue, mutationType: .byteMin)
-
-        _ = try await newTransaction.commit()
+            // Compare with "apple" (lexicographically smaller)
+            let compareValue: FDB.Bytes = [UInt8]("apple".utf8)
+            transaction.atomicOp(key: key, param: compareValue, mutationType: .byteMin)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
 
-        let resultString = String(bytes: result!)
-        #expect(resultString == "apple", "byte_min should choose lexicographically smaller value")
+            let resultString = String(bytes: result!)
+            #expect(resultString == "apple", "byte_min should choose lexicographically smaller value")
+        }
     }
 
     @Test("atomic operation BYTE_MAX")
     func atomicOpByteMax() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let database = FDBTestTrait.db!
         let key: FDB.Bytes = [UInt8]("test_atomic_byte_max".utf8)
 
-        // Initial value: "apple"
-        let initialValue: FDB.Bytes = [UInt8]("apple".utf8)
-        newTransaction.setValue(initialValue, for: key)
+        try await database.run { transaction in
+            // Initial value: "apple"
+            let initialValue: FDB.Bytes = [UInt8]("apple".utf8)
+            transaction.setValue(initialValue, for: key)
 
-        // Compare with "zebra" (lexicographically larger)
-        let compareValue: FDB.Bytes = [UInt8]("zebra".utf8)
-        newTransaction.atomicOp(key: key, param: compareValue, mutationType: .byteMax)
-
-        _ = try await newTransaction.commit()
+            // Compare with "zebra" (lexicographically larger)
+            let compareValue: FDB.Bytes = [UInt8]("zebra".utf8)
+            transaction.atomicOp(key: key, param: compareValue, mutationType: .byteMax)
+        }
 
         // Verify result
-        let readTransaction = try database.createTransaction()
-        let result = try await readTransaction.getValue(for: key)
-        try #require(result != nil, "Result should not be nil")
+        try await database.run { readTransaction in
+            let result = try await readTransaction.getValue(for: key)
+            try #require(result != nil, "Result should not be nil")
 
-        let resultString = String(bytes: result!)
-        #expect(resultString == "zebra", "byte_max should choose lexicographically larger value")
+            let resultString = String(bytes: result!)
+            #expect(resultString == "zebra", "byte_max should choose lexicographically larger value")
+        }
     }
 
     @Test("network option enum values")
@@ -1262,26 +1021,18 @@ struct FoundationDBTests {
         #expect(methodsExist, "Network option convenience methods have valid signatures")
     }
 
-    @Test("transaction option with timeout enforcement")
+    @Test("transaction option with timeout enforcement", .transactionTest)
     func transactionTimeoutOption() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
 
         // Set a very short timeout (1ms) to test timeout functionality
-        try newTransaction.setOption(to: 1, forOption: .timeout)
+        try transaction.setOption(to: 1, forOption: .timeout)
 
         // This should timeout very quickly
         do {
             // Perform an operation that might take longer than 1ms
-            newTransaction.setValue("timeout_test_value", for: "test_timeout_key")
-            _ = try await newTransaction.commit()
+            transaction.setValue("timeout_test_value", for: "test_timeout_key")
+            _ = try await transaction.commit()
 
             // If we get here, either the operation was very fast or timeout didn't work as expected
             // This is not necessarily a failure as the operation might complete within 1ms
@@ -1291,27 +1042,19 @@ struct FoundationDBTests {
         }
     }
 
-    @Test("transaction option with size limit")
+    @Test("transaction option with size limit", .transactionTest)
     func transactionSizeLimitOption() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
-
-        let newTransaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
 
         // Set a very small size limit (100 bytes)
-        try newTransaction.setOption(to: 100, forOption: .sizeLimit)
+        try transaction.setOption(to: 100, forOption: .sizeLimit)
 
         // Try to write more data than the limit allows
         let largeValue = String(repeating: "x", count: 200)
-        newTransaction.setValue(largeValue, for: "test_size_limit_key")
+        transaction.setValue(largeValue, for: "test_size_limit_key")
 
         do {
-            _ = try await newTransaction.commit()
+            _ = try await transaction.commit()
             // If successful, the transaction was small enough or size limit wasn't enforced yet
         } catch {
             // Expected to fail due to size limit
@@ -1368,174 +1111,157 @@ struct FoundationDBTests {
 
     @Test("getRange with KeySelectors - basic functionality")
     func getRangeWithKeySelectors() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_", endKey: "test`")
-        _ = try await transaction.commit()
+        let database = FDBTestTrait.db!
 
         // Set up test data
-        let newTransaction = try database.createTransaction()
-        for i in 0 ... 99 {
-            let key = "test_read_range_" + String(i).leftPad(toLength: 3, withPad: "0")
-            let value = "value_\(i)"
-            newTransaction.setValue(value, for: key)
-        }
-        _ = try await newTransaction.commit()
-
-        // Test getRange method with limited results to trigger multiple batches
-        let readTransaction = try database.createTransaction()
-        let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_read_range_015")
-        let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_read_range_032")
-
-        let asyncSequence = readTransaction.getRange(
-            beginSelector: beginSelector, endSelector: endSelector
-        )
-
-        var count = 0
-        for try await kv in asyncSequence {
-            let key = String(bytes: kv.0)
-            let value = String(bytes: kv.1)
-
-            // Verify the keys are in order and as expected
-            let expected_key = "test_read_range_" + String(count + 15).leftPad(toLength: 3, withPad: "0")
-            let expected_value = "value_\(count + 15)"
-            #expect(key == expected_key)
-            #expect(value == expected_value)
-
-            count += 1
-
-            // Stop after reasonable number to avoid infinite iteration in case of bug
-            if count > 20 {
-                break
+        try await database.run { transaction in
+            for i in 0 ... 99 {
+                let key = "test_read_range_" + String(i).leftPad(toLength: 3, withPad: "0")
+                let value = "value_\(i)"
+                transaction.setValue(value, for: key)
             }
         }
 
-        #expect(count == 17, "Should read expected number of records in range")
+        // Test getRange method with limited results to trigger multiple batches
+        try await database.run { readTransaction in
+            let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_read_range_015")
+            let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_read_range_032")
+
+            let asyncSequence = readTransaction.getRange(
+                begin: beginSelector, end: endSelector
+            )
+
+            var count = 0
+            for try await kv in asyncSequence {
+                let key = String(bytes: kv.0)
+                let value = String(bytes: kv.1)
+
+                // Verify the keys are in order and as expected
+                let expected_key = "test_read_range_" + String(count + 15).leftPad(toLength: 3, withPad: "0")
+                let expected_value = "value_\(count + 15)"
+                #expect(key == expected_key)
+                #expect(value == expected_value)
+
+                count += 1
+
+                // Stop after reasonable number to avoid infinite iteration in case of bug
+                if count > 20 {
+                    break
+                }
+            }
+
+            #expect(count == 17, "Should read expected number of records in range")
+        }
     }
 
     @Test("getRange with AsyncIterator - multiple batches")
     func getRangeAsyncIteratorMultipleBatches() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
-        // Clear test key range
-        transaction.clearRange(beginKey: "test_async_", endKey: "test_async`")
-        _ = try await transaction.commit()
+        let database = FDBTestTrait.db!
 
         // Set up test data - enough records to span multiple batches
-        let writeTransaction = try database.createTransaction()
-        for i in 0 ... 149 {
-            let key = "test_async_iter_" + String(i).leftPad(toLength: 3, withPad: "0")
-            let value = "async_value_\(i)"
-            writeTransaction.setValue(value, for: key)
-        }
-        _ = try await writeTransaction.commit()
-
-        // Test with small limit to force multiple batches
-        let readTransaction = try database.createTransaction()
-        let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_async_iter_020")
-        let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_async_iter_080")
-
-        let asyncSequence = readTransaction.getRange(
-            beginSelector: beginSelector, endSelector: endSelector
-        )
-
-        var records: [(String, String)] = []
-        var iterator = asyncSequence.makeAsyncIterator()
-
-        // Read records one by one to test iterator behavior
-        while let kv = try await iterator.next() {
-            let key = String(bytes: kv.0)
-            let value = String(bytes: kv.1)
-            records.append((key, value))
-
-            // Stop at reasonable count to verify behavior
-            if records.count >= 30 {
-                break
+        try await database.run { writeTransaction in
+            for i in 0 ... 149 {
+                let key = "test_async_iter_" + String(i).leftPad(toLength: 3, withPad: "0")
+                let value = "async_value_\(i)"
+                writeTransaction.setValue(value, for: key)
             }
         }
 
-        #expect(records.count >= 5, "Should read at least 5 records")
-        #expect(records.count <= 60, "Should read expected number of records in range")
+        // Test with small limit to force multiple batches
+        try await database.run { readTransaction in
+            let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_async_iter_020")
+            let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_async_iter_080")
 
-        // Verify records are in order
-        for i in 1 ..< records.count {
-            #expect(records[i - 1].0 < records[i].0, "Records should be in key order")
+            let asyncSequence = readTransaction.getRange(
+                begin: beginSelector, end: endSelector
+            )
+
+            var records: [(String, String)] = []
+            var iterator = asyncSequence.makeAsyncIterator()
+
+            // Read records one by one to test iterator behavior
+            while let kv = try await iterator.next() {
+                let key = String(bytes: kv.0)
+                let value = String(bytes: kv.1)
+                records.append((key, value))
+
+                // Stop at reasonable count to verify behavior
+                if records.count >= 30 {
+                    break
+                }
+            }
+
+            #expect(records.count >= 5, "Should read at least 5 records")
+            #expect(records.count <= 60, "Should read expected number of records in range")
+
+            // Verify records are in order
+            for i in 1 ..< records.count {
+                #expect(records[i - 1].0 < records[i].0, "Records should be in key order")
+            }
+
+            // Verify first and last records are within expected range
+            #expect(records.first!.0.hasPrefix("test_async_iter_02"), "First record should be in expected range")
+            #expect(records.last!.0.hasPrefix("test_async_iter_0"), "Last record should be in expected range")
         }
-
-        // Verify first and last records are within expected range
-        #expect(records.first!.0.hasPrefix("test_async_iter_02"), "First record should be in expected range")
-        #expect(records.last!.0.hasPrefix("test_async_iter_0"), "Last record should be in expected range")
     }
 
     @Test("getEstimatedRangeSizeBytes returns size estimate")
     func testGetEstimatedRangeSizeBytes() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
+        let database = FDBTestTrait.db!
 
         // Write some test data
-        try await database.withTransaction { transaction in
-            transaction.clearRange(beginKey: "test_size_", endKey: "test_size`")
+        try await database.run { transaction in
             for i in 0 ..< 100 {
                 let key = "test_size_\(String.padded(i))"
                 let value = String(repeating: "x", count: 1000)
                 transaction.setValue(value, for: key)
             }
-            return ()
         }
 
         // Get estimated size
-        let transaction = try database.createTransaction()
-        let beginKey: FDB.Bytes = Array("test_size_".utf8)
-        let endKey: FDB.Bytes = Array("test_size`".utf8)
-        let estimatedSize = try await transaction.getEstimatedRangeSizeBytes(beginKey: beginKey, endKey: endKey)
+        try await database.run { transaction in
+            let beginKey: FDB.Bytes = Array("test_size_".utf8)
+            let endKey: FDB.Bytes = Array("test_size`".utf8)
+            let estimatedSize = try await transaction.getEstimatedRangeSizeBytes(beginKey: beginKey, endKey: endKey)
 
-        // Size should be positive (may not be exact due to sampling)
-        #expect(estimatedSize >= 0, "Estimated size should be non-negative")
+            // Size should be positive (may not be exact due to sampling)
+            #expect(estimatedSize >= 0, "Estimated size should be non-negative")
+        }
     }
 
     @Test("getRangeSplitPoints returns split keys")
     func testGetRangeSplitPoints() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
+        let database = FDBTestTrait.db!
 
         // Write some test data
         try await database.withTransaction { transaction in
-            transaction.clearRange(beginKey: "test_split_", endKey: "test_split`")
             for i in 0 ..< 200 {
                 let key = "test_split_\(String.padded(i))"
                 let value = String(repeating: "y", count: 500)
                 transaction.setValue(value, for: key)
             }
-            return ()
         }
 
         // Get split points with 10KB chunks
-        let transaction = try database.createTransaction()
-        let beginKey: FDB.Bytes = Array("test_split_".utf8)
-        let endKey: FDB.Bytes = Array("test_split`".utf8)
-        let splitPoints = try await transaction.getRangeSplitPoints(
-            beginKey: beginKey,
-            endKey: endKey,
-            chunkSize: 10000
-        )
+        try await database.withTransaction { transaction in
+            let beginKey: FDB.Bytes = Array("test_split_".utf8)
+            let endKey: FDB.Bytes = Array("test_split`".utf8)
+            let splitPoints = try await transaction.getRangeSplitPoints(
+                beginKey: beginKey,
+                endKey: endKey,
+                chunkSize: 10000
+            )
 
-        // Should return at least begin and end keys
-        #expect(splitPoints.count >= 2, "Should return at least begin and end keys")
-        #expect(splitPoints.first == beginKey, "First split point should be begin key")
-        #expect(splitPoints.last == endKey, "Last split point should be end key")
+            // Should return at least begin and end keys
+            #expect(splitPoints.count >= 2, "Should return at least begin and end keys")
+            #expect(splitPoints.first == beginKey, "First split point should be begin key")
+            #expect(splitPoints.last == endKey, "Last split point should be end key")
+        }
     }
 
-    @Test("getCommittedVersion returns version after commit")
+    @Test("getCommittedVersion returns version after commit", .transactionTest)
     func testGetCommittedVersion() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
-
+        let transaction = TransactionTestTrait.tr!
         transaction.setValue("test_value", for: "test_version_key")
         _ = try await transaction.commit()
 
@@ -1543,11 +1269,9 @@ struct FoundationDBTests {
         #expect(committedVersion > 0, "Committed version should be positive for write transaction")
     }
 
-    @Test("getCommittedVersion returns -1 for read-only transaction")
+    @Test("getCommittedVersion returns -1 for read-only transaction", .transactionTest)
     func getCommittedVersionReadOnly() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
 
         // Read-only transaction
         _ = try await transaction.getValue(for: "test_readonly_key")
@@ -1557,11 +1281,9 @@ struct FoundationDBTests {
         #expect(committedVersion == -1, "Read-only transaction should return -1")
     }
 
-    @Test("getApproximateSize returns transaction size")
+    @Test("getApproximateSize returns transaction size", .transactionTest)
     func testGetApproximateSize() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-        let transaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
 
         // Initial size
         let initialSize = try await transaction.getApproximateSize()
@@ -1581,105 +1303,83 @@ struct FoundationDBTests {
 
     @Test("addConflictRange read conflict")
     func addReadConflictRange() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_conflict_", endKey: "test_conflict`")
-        _ = try await clearTransaction.commit()
+        let database = FDBTestTrait.db!
 
         // Set up initial data
-        let setupTransaction = try database.createTransaction()
-        setupTransaction.setValue("initial_value", for: "test_conflict_a")
-        _ = try await setupTransaction.commit()
+        try await database.run { setupTransaction in
+            setupTransaction.setValue("initial_value", for: "test_conflict_a")
+        }
 
-        // Test adding read conflict range
-        let transaction = try database.createTransaction()
-        let beginKey: FDB.Bytes = Array("test_conflict_a".utf8)
-        let endKey: FDB.Bytes = Array("test_conflict_b".utf8)
+        try await database.withTransaction { transaction in
+            // Test adding read conflict range
+            let beginKey: FDB.Bytes = Array("test_conflict_a".utf8)
+            let endKey: FDB.Bytes = Array("test_conflict_b".utf8)
 
-        // Add read conflict range - should succeed
-        try transaction.addConflictRange(beginKey: beginKey, endKey: endKey, type: .read)
+            // Add read conflict range - should succeed
+            try transaction.addConflictRange(beginKey: beginKey, endKey: endKey, type: .read)
 
-        // Should be able to commit successfully
-        let result = try await transaction.commit()
-        #expect(result == true, "Transaction with read conflict range should commit successfully")
+            // Should be able to commit successfully
+            let result = try await transaction.commit()
+            #expect(result == true, "Transaction with read conflict range should commit successfully")
+        }
     }
 
     @Test("addConflictRange write conflict")
     func addWriteConflictRange() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_write_conflict_", endKey: "test_write_conflict`")
-        _ = try await clearTransaction.commit()
+        let database = FDBTestTrait.db!
 
         // Test adding write conflict range
-        let transaction = try database.createTransaction()
-        let beginKey: FDB.Bytes = Array("test_write_conflict_a".utf8)
-        let endKey: FDB.Bytes = Array("test_write_conflict_b".utf8)
+        try await database.withTransaction { transaction in
+            let beginKey: FDB.Bytes = Array("test_write_conflict_a".utf8)
+            let endKey: FDB.Bytes = Array("test_write_conflict_b".utf8)
 
-        // Add write conflict range - should succeed
-        try transaction.addConflictRange(beginKey: beginKey, endKey: endKey, type: .write)
+            // Add write conflict range - should succeed
+            try transaction.addConflictRange(beginKey: beginKey, endKey: endKey, type: .write)
 
-        // Should be able to commit successfully
-        let result = try await transaction.commit()
-        #expect(result == true, "Transaction with write conflict range should commit successfully")
+            // Should be able to commit successfully
+            let result = try await transaction.commit()
+            #expect(result == true, "Transaction with write conflict range should commit successfully")
+        }
     }
 
     @Test("addConflictRange detects concurrent write conflicts")
     func conflictRangeDetectsConcurrentWrites() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_concurrent_", endKey: "test_concurrent`")
-        _ = try await clearTransaction.commit()
+        let database = FDBTestTrait.db!
 
         // Set up initial data
-        let setupTransaction = try database.createTransaction()
-        setupTransaction.setValue("initial", for: "test_concurrent_key")
-        _ = try await setupTransaction.commit()
+        try await database.run { setupTransaction in
+            setupTransaction.setValue("initial", for: "test_concurrent_key")
+        }
 
         // Create first transaction and add a write conflict range
-        let transaction1 = try database.createTransaction()
-        let beginKey: FDB.Bytes = Array("test_concurrent_key".utf8)
-        var endKey: FDB.Bytes = beginKey
-        endKey.append(0x00)
+        try await database.withTransaction { transaction1 in
+            let beginKey: FDB.Bytes = Array("test_concurrent_key".utf8)
+            var endKey: FDB.Bytes = beginKey
+            endKey.append(0x00)
 
-        try transaction1.addConflictRange(beginKey: beginKey, endKey: endKey, type: .write)
+            // Begin transaction before starting inner transaction
+            _ = try await transaction1.getReadVersion()
+            try transaction1.addConflictRange(beginKey: beginKey, endKey: endKey, type: .read)
+            try transaction1.addConflictRange(beginKey: beginKey, endKey: endKey, type: .write)
 
-        // Create second transaction that writes to the same key
-        let transaction2 = try database.createTransaction()
-        transaction2.setValue("modified_by_tr2", for: "test_concurrent_key")
-        _ = try await transaction2.commit()
+            // Create second transaction that writes to the same key
+            try await database.run { transaction2 in
+                transaction2.setValue("modified_by_tr2", for: "test_concurrent_key")
+            }
 
-        // Now try to commit transaction1 - it should detect a conflict
-        do {
-            _ = try await transaction1.commit()
-            // If it succeeds, that's also acceptable behavior
-        } catch let error as FDBError {
+            // Now try to commit transaction1 - it should detect a conflict
+            let fdbError = try await #require(throws: FDBError.self) {
+                try await transaction1.commit()
+            }
             // Expected to fail with a conflict error (not_committed)
-            #expect(error.isRetryable, "Conflict should be a retryable error")
+            #expect(fdbError.isRetryable, "Conflict should be a retryable error")
         }
     }
 
-    @Test("addConflictRange multiple ranges")
+    @Test("addConflictRange multiple ranges", .transactionTest)
     func addMultipleConflictRanges() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
-
-        // Clear test key range
-        let clearTransaction = try database.createTransaction()
-        clearTransaction.clearRange(beginKey: "test_multi_", endKey: "test_multi`")
-        _ = try await clearTransaction.commit()
-
         // Test adding multiple conflict ranges
-        let transaction = try database.createTransaction()
+        let transaction = TransactionTestTrait.tr!
 
         // Add multiple read conflict ranges
         let beginKey1: FDB.Bytes = Array("test_multi_a".utf8)
@@ -1709,44 +1409,43 @@ struct FoundationDBTests {
 
     @Test("breaking out of getRange early does not race with commit")
     func getRangeEarlyExitThenCommit() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
+        let database = FDBTestTrait.db!
 
-        let setup = try database.createTransaction()
-        for i in 0 ..< 300 {
-            setup.setValue("v\(i)", for: "test_early_exit_" + String.padded(i))
+        try await database.run { setup in
+            for i in 0 ..< 300 {
+                setup.setValue("v\(i)", for: "test_early_exit_" + String.padded(i))
+            }
         }
-        _ = try await setup.commit()
 
         // Leave the loop after the first element and immediately commit the same transaction. No read
         // may still be in flight at that point, or FDB fails the commit with `used_during_commit`.
         // Repeated to widen any race window.
         for _ in 0 ..< 50 {
-            let transaction = try database.createTransaction()
-            let sequence = transaction.getRange(
-                beginKey: Array("test_early_exit_".utf8), endKey: Array("test_early_exit`".utf8)
-            )
-            for try await _ in sequence {
-                break
+            try await database.run { transaction in
+                let sequence = transaction.getRange(
+                    begin: Array("test_early_exit_".utf8), end: Array("test_early_exit`".utf8)
+                )
+                for try await _ in sequence {
+                    break
+                }
+                transaction.setValue("x", for: "test_early_exit_written")
             }
-            transaction.setValue("x", for: "test_early_exit_written")
-            _ = try await transaction.commit()
         }
     }
 
     @Test("cancelling a task cancels the pending FDB read")
     func cancellingTaskCancelsRead() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
+        let database = FDBTestTrait.db!
 
         for _ in 0 ..< 20 {
-            let transaction = try database.createTransaction()
-            let task = Task { try await transaction.getValue(for: "test_cancel_key") }
-            task.cancel()
-            do {
-                _ = try await task.value
-            } catch is CancellationError {
-                // Expected: the C future was cancelled along with the task.
+            try await database.withTransaction { transaction in
+                let task = Task { try await transaction.getValue(for: "test_cancel_key") }
+                task.cancel()
+                do {
+                    _ = try await task.value
+                } catch is CancellationError {
+                    // Expected: the C future was cancelled along with the task.
+                }
             }
         }
     }
@@ -1761,7 +1460,7 @@ struct FoundationDBTests {
         // Mutates actor-isolated state inside the closure and returns a non-Sendable value. Neither
         // compiles unless `withTransaction` inherits the caller's isolation and returns `sending`.
         func run<Database: DatabaseProtocol>(on database: Database) async throws -> sending NonSendableBox {
-            try await database.withTransaction { transaction in
+            try await database.run { transaction in
                 attempts += 1
                 let box = NonSendableBox()
                 box.value = attempts
@@ -1772,8 +1471,7 @@ struct FoundationDBTests {
 
     @Test("withTransaction inherits actor isolation and supports non-Sendable results")
     func withTransactionActorIsolation() async throws {
-        try await FDBClient.maybeInitialize()
-        let database = try FDBClient.openDatabase()
+        let database = FDBTestTrait.db!
 
         let user = TransactionUser()
         let box = try await user.run(on: database)

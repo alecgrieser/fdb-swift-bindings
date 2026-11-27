@@ -46,7 +46,6 @@
 struct SendablePointer: Sendable, ~Copyable {
     /// The native pointer. Only pass it directly to native functions. Do not keep a copy of it.
     nonisolated(unsafe) let pointer: OpaquePointer
-    private let destructor: @Sendable (OpaquePointer) -> Void
 
     /// Takes ownership of `pointer`.
     ///
@@ -54,12 +53,7 @@ struct SendablePointer: Sendable, ~Copyable {
     ///   - pointer: The native object. This wrapper becomes its only owner.
     ///   - destructor: The native function that destroys the object, such as `fdb_transaction_destroy`.
     ///     It runs exactly once, when this value is deinitialized.
-    init(pointer: OpaquePointer, destructor: @escaping @Sendable (OpaquePointer) -> Void) {
+    init(pointer: OpaquePointer) {
         self.pointer = pointer
-        self.destructor = destructor
-    }
-
-    deinit {
-        destructor(pointer)
     }
 }

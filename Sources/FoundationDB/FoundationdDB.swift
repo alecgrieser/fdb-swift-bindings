@@ -24,14 +24,14 @@
 /// and transaction retry logic. Implementations handle the underlying database
 /// connection and resource management.
 /// Database interface for FoundationDB operations
-public protocol DatabaseProtocol: Sendable {
+public protocol DatabaseProtocol: Sendable, Destroyable {
     associatedtype Transaction: TransactionProtocol
 
     /// Creates a new transaction for database operations.
     ///
     /// - Returns: A new transaction instance conforming to `TransactionProtocol`.
     /// - Throws: `FDBError` if the transaction cannot be created.
-    func createTransaction() throws -> Transaction
+    // func createTransaction() throws -> Transaction
 
     /// Executes a transaction with automatic retry logic.
     ///
@@ -44,8 +44,40 @@ public protocol DatabaseProtocol: Sendable {
     /// - Returns: The result of the transaction operation.
     /// - Throws: `FDBError` if the transaction fails after all retry attempts.
     func withTransaction<Result>(
-        _ operation: (TransactionProtocol) async throws -> sending Result
+        _ operation: (Transaction) async throws -> sending Result
     ) async throws -> sending Result
+}
+
+extension DatabaseProtocol {
+    public func run<Result>(_ operation: (Transaction) async throws -> sending Result) async throws -> sending Result {
+        let maxRetries = 100 // TODO: Remove this.
+
+        for attempt in 0 ..< maxRetries {
+            let maybeResult: Result? = try await self.withTransaction { transaction in
+                do {
+                    let result = try await operation(transaction)
+                    let committed = try await transaction.commit()
+                    return committed ? result : nil
+                } catch {
+                    // TODO: If user wants to cancel, don't retry.
+                    transaction.cancel()
+
+                    if let fdbError = error as? FDBError, fdbError.isRetryable {
+                        if attempt < maxRetries - 1 {
+                            return nil
+                        }
+                    }
+
+                    throw error
+                }
+            }
+            if let result = maybeResult {
+                return result
+            }
+        }
+
+        throw FDBError(.transactionTooOld)
+    }
 }
 
 /// Protocol defining the interface for FoundationDB transactions.
@@ -54,7 +86,7 @@ public protocol DatabaseProtocol: Sendable {
 /// a FoundationDB transaction, including reads, writes, atomic operations,
 /// and transaction management.
 /// Transaction interface for FoundationDB operations
-public protocol TransactionProtocol: Sendable {
+public protocol TransactionProtocol: Sendable, Destroyable {
     /// Retrieves a value for the given key.
     ///
     /// - Parameters:
@@ -100,17 +132,6 @@ public protocol TransactionProtocol: Sendable {
     /// - Returns: The resolved key, or nil if no key matches.
     /// - Throws: `FDBError` if the operation fails.
     func getKey(selector: FDB.KeySelector, snapshot: Bool) async throws -> FDB.Bytes?
-
-    /// Returns an AsyncSequence that yields key-value pairs within a range.
-    ///
-    /// - Parameters:
-    ///   - beginSelector: The key selector for the start of the range.
-    ///   - endSelector: The key selector for the end of the range.
-    ///   - snapshot: Whether to perform a snapshot read.
-    /// - Returns: An async sequence that yields key-value pairs.
-    func getRange(
-        beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, snapshot: Bool
-    ) -> FDB.AsyncKVSequence
 
     /// Retrieves key-value pairs within a range using key selectors.
     ///
@@ -271,49 +292,6 @@ public protocol TransactionProtocol: Sendable {
     func setOption(to value: Int, forOption option: FDB.TransactionOption) throws
 }
 
-/// Default implementation of transaction retry logic for `DatabaseProtocol`.
-extension DatabaseProtocol {
-    /// Default implementation of `withTransaction` with automatic retry logic.
-    ///
-    /// This implementation automatically retries transactions when they encounter
-    /// retryable errors, up to a maximum number of attempts.
-    ///
-    /// - Parameter operation: The transaction operation to execute.
-    /// - Returns: The result of the successful transaction.
-    /// - Throws: `FDBError` if all retry attempts fail.
-    public func withTransaction<Result>(
-        _ operation: (TransactionProtocol) async throws -> sending Result
-    ) async throws -> sending Result {
-        let maxRetries = 100 // TODO: Remove this.
-
-        for attempt in 0 ..< maxRetries {
-            let transaction = try createTransaction()
-
-            do {
-                let result = try await operation(transaction)
-                let committed = try await transaction.commit()
-
-                if committed {
-                    return result
-                }
-            } catch {
-                // TODO: If user wants to cancel, don't retry.
-                transaction.cancel()
-
-                if let fdbError = error as? FDBError, fdbError.isRetryable {
-                    if attempt < maxRetries - 1 {
-                        continue
-                    }
-                }
-
-                throw error
-            }
-        }
-
-        throw FDBError(.transactionTooOld)
-    }
-}
-
 extension TransactionProtocol {
     public func getValue(for key: FDB.Bytes, snapshot: Bool = false) async throws -> FDB.Bytes? {
         try await getValue(for: key, snapshot: snapshot)
@@ -328,43 +306,71 @@ extension TransactionProtocol {
     }
 
     public func getRange(
-        beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, snapshot: Bool = false
+        begin: some FDB.Selectable, end: some FDB.Selectable, snapshot: Bool = false
     ) -> FDB.AsyncKVSequence {
         FDB.AsyncKVSequence(
             transaction: self,
-            beginSelector: beginSelector,
-            endSelector: endSelector,
+            beginSelector: begin.toKeySelector(),
+            endSelector: end.toKeySelector(),
             snapshot: snapshot
         )
     }
 
-    public func getRange(
-        beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector
-    ) -> FDB.AsyncKVSequence {
-        getRange(
-            beginSelector: beginSelector, endSelector: endSelector, snapshot: false
-        )
-    }
+    public func getRange(begin: some FDB.Selectable, end: some FDB.Selectable,
+                         snapshot: Bool = false, limit: Int = 0, reverse: Bool = false,
+                         operation: (FDB.Bytes, FDB.Bytes) async throws -> Bool) async throws {
+        try await withThrowingTaskGroup { group in
+            // Begin initial fetch of the range.
+            group.addTask {
+                try await getRangeNative(beginSelector: begin.toKeySelector(), endSelector: end.toKeySelector(), limit: limit, snapshot: snapshot)
+            }
 
-    public func getRange(
-        begin: FDB.Selectable, end: FDB.Selectable, snapshot: Bool = false
-    ) -> FDB.AsyncKVSequence {
-        let beginSelector = begin.toKeySelector()
-        let endSelector = end.toKeySelector()
-        return getRange(
-            beginSelector: beginSelector, endSelector: endSelector, snapshot: snapshot
-        )
-    }
+            var currentLimit = limit
+            for try await rangeResult in group {
+                // Subtract the records read from the limit (unless we're given limit 0, which means unlimited)
+                let moreToRead: Bool
+                if currentLimit != 0 {
+                    currentLimit -= rangeResult.records.count
+                    moreToRead = currentLimit > 0 && rangeResult.more
+                } else {
+                    moreToRead = rangeResult.more
+                }
 
+                // If there's more data to read, start another fetch in the background
+                if moreToRead {
+                    guard let lastKey = rangeResult.records.last?.0 else {
+                        throw FDBError(.rangeLimitsInvalid)
+                    }
+                    let limitForIteration = currentLimit
+                    group.addTask {
+                        let newBegin: FDB.KeySelector
+                        let newEnd: FDB.KeySelector
+                        if reverse {
+                            newBegin = begin.toKeySelector()
+                            newEnd = FDB.KeySelector.firstGreaterOrEqual(lastKey)
+                        } else {
+                            newBegin = FDB.KeySelector.firstGreaterThan(lastKey)
+                            newEnd = end.toKeySelector()
+                        }
 
-    public func getRange(
-        beginKey: FDB.Bytes, endKey: FDB.Bytes, snapshot: Bool = false
-    ) -> FDB.AsyncKVSequence {
-        let beginSelector = FDB.KeySelector.firstGreaterOrEqual(beginKey)
-        let endSelector = FDB.KeySelector.firstGreaterOrEqual(endKey)
-        return getRange(
-            beginSelector: beginSelector, endSelector: endSelector, snapshot: snapshot
-        )
+                        return try await getRangeNative(beginSelector: newBegin, endSelector: newEnd, limit: limitForIteration, snapshot: snapshot)
+                    }
+                }
+
+                // Consume elements from the range until we get a "false" signal from the operation
+                for (k, v) in rangeResult.records {
+                    guard try await operation(k, v) else {
+                        group.cancelAll()
+                        return
+                    }
+                }
+
+                // We've consumed the entire range. Return now
+                guard moreToRead else {
+                    return
+                }
+            }
+        }
     }
 
     func getRangeNative(

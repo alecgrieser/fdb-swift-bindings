@@ -30,7 +30,10 @@ import CFoundationDB
 /// let database = try FDBClient.openDatabase()
 /// let transaction = try database.createTransaction()
 /// ```
-public final class FDBDatabase: DatabaseProtocol, Sendable {
+public final class FDBDatabase: DatabaseProtocol {
+
+    public typealias Transaction = FDBTransaction
+
     /// The underlying FoundationDB database pointer.
     private let database: SendablePointer
 
@@ -38,9 +41,12 @@ public final class FDBDatabase: DatabaseProtocol, Sendable {
     ///
     /// - Parameter database: The underlying FoundationDB database pointer.
     init(database: OpaquePointer) {
-        self.database = SendablePointer(pointer: database, destructor: fdb_database_destroy)
+        self.database = SendablePointer(pointer: database)
     }
 
+    public func destroy() {
+        fdb_database_destroy(database.pointer)
+    }
 
     /// Creates a new transaction for database operations.
     ///
@@ -49,7 +55,7 @@ public final class FDBDatabase: DatabaseProtocol, Sendable {
     ///
     /// - Returns: A new transaction instance conforming to `TransactionProtocol`.
     /// - Throws: `FDBError` if the transaction cannot be created.
-    public func createTransaction() throws -> FDBTransaction {
+    private func createTransaction() throws -> FDBTransaction {
         var transaction: OpaquePointer?
         let error = fdb_database_create_transaction(database.pointer, &transaction)
         if error != 0 {
@@ -61,6 +67,14 @@ public final class FDBDatabase: DatabaseProtocol, Sendable {
         }
 
         return FDBTransaction(transaction: tr)
+    }
+
+    public func withTransaction<Result>(_ operation: nonisolated(nonsending) (FDBTransaction) async throws -> sending Result) async throws -> sending Result {
+        let transaction = try createTransaction()
+        defer {
+            transaction.destroy()
+        }
+        return try await operation(transaction)
     }
 
     /// Sets a database option with a byte array value.
