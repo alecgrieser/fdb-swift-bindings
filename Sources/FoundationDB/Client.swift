@@ -19,33 +19,6 @@
  */
 import CFoundationDB
 
-public struct NetworkOptions: Equatable, Hashable, Sendable {
-    private(set) var options: [FDB.NetworkOption: [UInt8]?]
-
-    public init(options: [FDB.NetworkOption: [UInt8]?] = [:]) {
-        self.options = options
-    }
-
-    public mutating func setOption(_ value: [UInt8]?, forOption option: FDB.NetworkOption) {
-        options[option] = value
-    }
-
-    public mutating func withOption(_ value: [UInt8]?, forOption option: FDB.NetworkOption) -> Self {
-        setOption(value, forOption: option)
-        return self
-    }
-
-    public mutating func removeOption(forOption option: FDB.NetworkOption) {
-        options.removeValue(forKey: option)
-    }
-
-    fileprivate func apply(network: FDBNetwork) throws {
-        for (k, v) in options {
-            try network.setNetworkOption(to: v, forOption: k)
-        }
-    }
-}
-
 /// The main client interface for FoundationDB operations.
 ///
 /// `FDBClient` provides the primary entry point for connecting to and interacting
@@ -55,52 +28,52 @@ public struct NetworkOptions: Equatable, Hashable, Sendable {
 /// ## Usage Example
 /// ```swift
 /// // Initialize the client
-/// try await FDBClient.initialize()
-///
-/// // Open a database connection
-/// let database = try FDBClient.openDatabase()
+/// try await FDBClient.withClient(apiVersion: 710).withClient { client in
+///   // Open a database connection
+///   try await client.withDatabase { database in
+///     // Run operations against the database
+///   }
+/// }
 /// ```
+///
+/// Note that creating (and recreating) a database can be expensive. As the database object is
+/// responsible for maintaining a connection pool to individual FDB servers as well as a cache
+/// mapping ranges of FDB keys to their storage servers, recreating a database object for each
+/// operation can be expensive. For that reason, it is recommended that the user create the
+/// database pool during their application's initial start up and then run
 // TODO: Remove hard-coded error codes.
 public final class FDBClient: Sendable {
-    /// FoundationDB API version constants.
-    public static let defaultApiVersion: Int = 710
-
     let apiVersion: Int
 
     private init(apiVersion: Int) {
         self.apiVersion = apiVersion
     }
 
-//    /// Initializes the FoundationDB client with the specified API version.
-//    ///
-//    /// This method must be called before performing any other FoundationDB operations.
-//    /// It sets up the network layer and starts the network thread.
-//    ///
-//    /// - Parameter version: The FoundationDB API version to use. Defaults to the current version.
-//    /// - Throws: `FDBError` if initialization fails.
-//    public static func initialize(version: Int = FDBClient.defaultApiVersion) async throws {
-//        try FDBNetwork.shared.initialize(version: version)
-//    }
-//
-//    /// Returns true if FDB network is initialized.
-//    public static var isInitialized: Bool { FDBNetwork.shared.isInitialized }
-//
-    /// Opens a connection to a FoundationDB database.
+    /// Run an operation against a given FoundationDB database. This uses the given cluster file to establish a connection and creates
+    /// a database handle. This is then given to the `operation` closure and the given operation is executed. At the conclusion
+    /// of this closure's operation, the database will be destroyed. It is an error to allow the given database to escape the closure, and
+    /// access after the closure's completion can lead to program crashes.
     ///
-    /// Creates and returns a database handle that can be used to create transactions
-    /// and perform database operations.
+    /// The cluster file path should point to a file which contains an FDB cluster connection  string. If the `nil` cluster file path is
+    /// provided, FoundationDB will search through the default set of locations as specified in the
+    /// [cluster file documentation](https://apple.github.io/foundationdb/administration.html#cluster-files).
+    /// See that documentation for more information on the format of that file.
+    ///
+    /// Note that each database connection can retain a fair amount of state that can be expensive to recreate. Therefore,
+    /// most applications should create database connections at application start up and retain them until application shutdown.
     ///
     /// - Parameter clusterFilePath: Optional path to the cluster file. If nil, uses the default cluster file.
-    /// - Returns: An `FDBDatabase` instance for performing database operations.
-    /// - Throws: `FDBError` if the database connection cannot be established.
+    /// - Parameter operation: Operation to run using an FDB database connected to by the given cluster file.
+    /// - Returns: An ``FDBDatabase`` instance for performing database operations.
+    /// - Throws: ``FDBError`` if the database connection cannot be established or if the underlying operation throws.
     public func withDatabase(clusterFilePath: String? = nil, operation: (FDBDatabase) async throws -> Void) async throws {
-        var database: OpaquePointer?
-        let error = fdb_create_database(clusterFilePath, &database)
+        var pointer: OpaquePointer?
+        let error = fdb_create_database(clusterFilePath, &pointer)
         if error != 0 {
             throw FDBError(code: error)
         }
 
-        guard let dbPointer = database else {
+        guard let dbPointer = pointer else {
             throw FDBError(.clientError)
         }
 
@@ -112,12 +85,45 @@ public final class FDBClient: Sendable {
         try await operation(db)
     }
 
+    /// Run an operation with a FoundationDB client at the specified API version.
+    ///
+    /// The FDB API version controls the behavior and availability of certain API calls. The general contract is that any code written
+    /// against an API version should be able to update its FDB client library version without making any changes as long
+    /// as the API version is not modified. When updating the API version, consult the FoundationDB release notes for any breaking
+    /// changes that are guarded by this value.
+    ///
+    /// This method must be called before performing any other FoundationDB operations. In an ideal world, the network
+    /// would be destroyed and the client cleaned up at the end of execution. However, FDB requires that the network be set up
+    /// no more than once per process. For this reason, the client will actually persist past the end of the closure's lifetime, but
+    /// users are discouraged from relying on that fact as the idea is that one day, we will attempt to fix that so that resources
+    /// are more sensibly managed.
+    ///
+    /// As a result of the client persisting across invocations of this function, note that:
+    ///  * It is an error to call this function twice with different values for `apiVersion`. The first time, the client will be initialized
+    ///    with the given version. The second time, this will fail with ``FDBError.apiVersionAlreadySet``.
+    ///  * The `options` struct will only be consulted the first time this method is called. On subsequent calls, the options from the
+    ///    original call be carried over instead.
+    ///
+    /// - Parameter apiVersion: The FoundationDB API version to use.
+    /// - Parameter options: Any ``FDB.NetworkOption`` that should be set before network initialization.
+    /// - Parameter operation: The operation to run using the given client.
+    /// - Throws: `FDBError` if initialization fails or any error that the underlying operation throws.
     public static func withClient(apiVersion: Int, options: NetworkOptions = NetworkOptions(), operation: (FDBClient) async throws -> Void) async throws {
         try FDBNetwork.selectApiVersion(apiVersion: Int32(apiVersion), options: options)
         let client = FDBClient(apiVersion: apiVersion)
         try await operation(client)
     }
 
+    /// Convenience method to run an operation against a single database. This is equivalent to calling
+    /// ``withClient(apiVersion:options:operation:)`` and then ``withDatabase(clusterFilePath:operation:)``
+    /// with the equivalent arguments. This is useful if the client only needs to interact with a single FDB cluster (i.e., it
+    /// only ever creates a single ``FDBDatabase``).
+    ///
+    /// - Parameter apiVersion: The FoundationDB API version to use.
+    /// - Parameter options: Any ``FDB.NetworkOption`` that should be set before network initialization.
+    /// - Parameter clusterFilePath: Optional path to the cluster file. If nil, uses the default cluster file.
+    /// - Parameter operation: The operation to run using the given client.
+    /// - Throws: ``FDBError`` if initialization or database creation fails or any error that the underlying operation throws.
     public static func withDatabase(apiVersion: Int, options: NetworkOptions = NetworkOptions(), clusterFilePath: String? = nil, operation: (FDBDatabase) async throws -> Void) async throws {
         try await withClient(apiVersion: apiVersion, options: options) { client in
             try await client.withDatabase(clusterFilePath: clusterFilePath) { database in
@@ -125,34 +131,4 @@ public final class FDBClient: Sendable {
             }
         }
     }
-
-//    /// Sets a network option with an optional byte array value.
-//    ///
-//    /// - Parameters:
-//    ///   - value: Optional byte array value for the option.
-//    ///   - option: The network option to set.
-//    /// - Throws: `FDBError` if the option cannot be set.
-//    public static func setNetworkOption(to value: [UInt8]? = nil, forOption option: FDB.NetworkOption) throws {
-//        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
-//    }
-//
-//    /// Sets a network option with a string value.
-//    ///
-//    /// - Parameters:
-//    ///   - value: String value for the option.
-//    ///   - option: The network option to set.
-//    /// - Throws: `FDBError` if the option cannot be set.
-//    public static func setNetworkOption(to value: String, forOption option: FDB.NetworkOption) throws {
-//        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
-//    }
-//
-//    /// Sets a network option with an integer value.
-//    ///
-//    /// - Parameters:
-//    ///   - value: Integer value for the option.
-//    ///   - option: The network option to set.
-//    /// - Throws: `FDBError` if the option cannot be set.
-//    public static func setNetworkOption(to value: Int, forOption option: FDB.NetworkOption) throws {
-//        try FDBNetwork.shared.setNetworkOption(to: value, forOption: option)
-//    }
 }

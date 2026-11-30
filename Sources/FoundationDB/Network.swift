@@ -69,6 +69,7 @@ final class FDBNetwork: Sendable, Destroyable {
                 }
             } else {
                 let network = FDBNetwork(apiVersion: apiVersion, options: options)
+                try options.apply(network: network)
                 try network.initialize()
                 maybeNetwork = network
             }

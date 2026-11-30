@@ -40,7 +40,8 @@ struct FDBTestTrait: SuiteTrait, TestTrait, TestScoping {
     }
 
     private func runInDatabase(performing function: @concurrent @Sendable () async throws -> Void) async throws {
-        try await FDBClient.withDatabase(apiVersion: FDBClient.defaultApiVersion) { database in
+        // Run using the default network options and cluster file.
+        try await FDBClient.withDatabase(apiVersion: 710) { database in
             try await FDBTestTrait.$db.withValue(database) {
                 try await function()
             }
@@ -57,7 +58,7 @@ struct FDBTestTrait: SuiteTrait, TestTrait, TestScoping {
 }
 
 extension Trait where Self == FDBTestTrait {
-    static var fdbTest: Self { Self() }
+    static var fdb: Self { Self() }
 }
 
 struct TransactionTestTrait: TestTrait, TestScoping {
@@ -74,5 +75,5 @@ struct TransactionTestTrait: TestTrait, TestScoping {
 }
 
 extension Trait where Self == TransactionTestTrait {
-    static var transactionTest: Self { Self() }
+    static var transaction: Self { Self() }
 }

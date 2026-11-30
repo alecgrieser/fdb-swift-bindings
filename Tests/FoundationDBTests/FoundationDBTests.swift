@@ -69,12 +69,12 @@ extension TransactionProtocol {
     }
 
     func getRangeNative(
-        beginKey: String, endKey: String, limit: Int = 0, snapshot: Bool = false
+        beginKey: String, endKey: String, limit: Int = 0, snapshot: Bool = false, reverse: Bool = false
     ) async throws -> ResultRange {
         let beginKeyBytes = [UInt8](beginKey.utf8)
         let endKeyBytes = [UInt8](endKey.utf8)
         return try await getRangeNative(
-            beginKey: beginKeyBytes, endKey: endKeyBytes, limit: limit, snapshot: snapshot
+            beginSelector: beginKeyBytes.toKeySelector(), endSelector: endKeyBytes.toKeySelector(), limit: limit, snapshot: snapshot, reverse: reverse
         )
     }
 }
@@ -106,9 +106,9 @@ extension String {
 
 /// All tests that talk to the cluster. They share one key space (many clear the whole `test_` range),
 /// so they run one at a time rather than in parallel.
-@Suite("FoundationDB", .serialized, .fdbTest)
+@Suite("FoundationDB", .serialized, .fdb)
 struct FoundationDBTests {
-    @Test("getValue test", .transactionTest)
+    @Test("getValue test", .transaction)
     func testGetValue() async throws {
         let transaction = TransactionTestTrait.tr!
         let res1 = try await transaction.getValue(for: "test_nonexistent_key")
@@ -119,7 +119,7 @@ struct FoundationDBTests {
         #expect(res2 == Array("world".utf8))
     }
 
-    @Test("setValue with byte arrays", .transactionTest)
+    @Test("setValue with byte arrays", .transaction)
     func setValueBytes() async throws {
         let transaction = TransactionTestTrait.tr!
         let key: FDB.Bytes = [UInt8]("test_byte_key".utf8)
@@ -131,7 +131,7 @@ struct FoundationDBTests {
         #expect(retrievedValue == value, "Retrieved value should match set value")
     }
 
-    @Test("setValue with strings", .transactionTest)
+    @Test("setValue with strings", .transaction)
     func setValueStrings() async throws {
         let transaction = TransactionTestTrait.tr!
         let key = "test_string_key"
@@ -143,7 +143,7 @@ struct FoundationDBTests {
         #expect(retrievedValue == expectedValue, "Retrieved value should match set value")
     }
 
-    @Test("clear with byte arrays", .transactionTest)
+    @Test("clear with byte arrays", .transaction)
     func clearBytes() async throws {
         let transaction = TransactionTestTrait.tr!
         let key: FDB.Bytes = [UInt8]("test_clear_key".utf8)
@@ -158,7 +158,7 @@ struct FoundationDBTests {
         #expect(retrievedValueAfter == nil, "Value should be nil after clear")
     }
 
-    @Test("clear with strings", .transactionTest)
+    @Test("clear with strings", .transaction)
     func clearStrings() async throws {
         let transaction = TransactionTestTrait.tr!
         let key = "test_clear_string_key"
@@ -174,7 +174,7 @@ struct FoundationDBTests {
         #expect(retrievedValueAfter == nil, "Value should be nil after clear")
     }
 
-    @Test("clearRange with byte arrays", .transactionTest)
+    @Test("clearRange with byte arrays", .transaction)
     func clearRangeBytes() async throws {
         let transaction = TransactionTestTrait.tr!
         let key1: FDB.Bytes = [UInt8]("test_range_key_a".utf8)
@@ -206,7 +206,7 @@ struct FoundationDBTests {
         #expect(value3After == value, "Value3 should still exist (end key is exclusive)")
     }
 
-    @Test("clearRange with strings", .transactionTest)
+    @Test("clearRange with strings", .transaction)
     func clearRangeStrings() async throws {
         let transaction = TransactionTestTrait.tr!
         let key1 = "test_range_string_key_a"
@@ -335,7 +335,7 @@ struct FoundationDBTests {
         }
     }
 
-    @Test("getVersionstamp", .transactionTest)
+    @Test("getVersionstamp", .transaction)
     func testGetVersionstamp() async throws {
         let transaction = TransactionTestTrait.tr!
         transaction.setValue("test_versionstamp_value", for: "test_versionstamp_key")
@@ -468,7 +468,7 @@ struct FoundationDBTests {
         }
     }
 
-    @Test("getRange empty range", .transactionTest)
+    @Test("getRange empty range", .transaction)
     func getRangeEmpty() async throws {
         let transaction = TransactionTestTrait.tr!
 
@@ -1021,7 +1021,7 @@ struct FoundationDBTests {
         #expect(methodsExist, "Network option convenience methods have valid signatures")
     }
 
-    @Test("transaction option with timeout enforcement", .transactionTest)
+    @Test("transaction option with timeout enforcement", .transaction)
     func transactionTimeoutOption() async throws {
         let transaction = TransactionTestTrait.tr!
 
@@ -1042,7 +1042,7 @@ struct FoundationDBTests {
         }
     }
 
-    @Test("transaction option with size limit", .transactionTest)
+    @Test("transaction option with size limit", .transaction)
     func transactionSizeLimitOption() async throws {
         let transaction = TransactionTestTrait.tr!
 
@@ -1205,6 +1205,163 @@ struct FoundationDBTests {
         }
     }
 
+    @Test("getRange with closure - multiple batches", arguments: [false, true])
+    func getRangeWithClosureMultipleBatches(reverse: Bool) async throws {
+        let database = FDBTestTrait.db!
+
+        func keyFor(i: Int) -> String {
+            "test_closure_" + String(i).leftPad(toLength: 3, withPad: "0")
+        }
+
+        // Set up test data - enough records to span multiple batches
+        try await database.run { writeTransaction in
+            for i in 0 ... 500 {
+                let key = keyFor(i: i)
+                let value = "closure_value_\(i)"
+                writeTransaction.setValue(value, for: key)
+            }
+        }
+
+        try await database.run { readTransaction in
+            let results = try await collectRange(transaction: readTransaction, begin: keyFor(i: 50), end: keyFor(i: 480), reverse: reverse)
+            #expect(results.count == 430)
+
+            let keys = results.map { $0.0 }.sorted()
+            #expect(keys == (50..<480).map(keyFor))
+        }
+    }
+
+    @Test("getRange with limits", arguments: [false, true])
+    func getRangeWithLimit(reverse: Bool) async throws {
+        let database = FDBTestTrait.db!
+
+        func keyFor(i: Int) -> String {
+            "test_range_limit_" + String(i).leftPad(toLength: 3, withPad: "0")
+        }
+
+        // Set up test data - enough records to span multiple batches
+        try await database.run { writeTransaction in
+            for i in 0 ... 500 {
+                let key = keyFor(i: i)
+                let value = "limit_\(i)"
+                writeTransaction.setValue(value, for: key)
+            }
+        }
+
+        try await database.run { readTransaction in
+            // Case 1: Limit is hit before we exhaust the range
+            let results = try await collectRange(transaction: readTransaction, begin: keyFor(i: 50), end: keyFor(i: 490), limit: 100, reverse: reverse)
+            #expect(results.count == 100)
+            let keys = results.map { $0.0 }.sorted()
+            if reverse {
+                #expect(keys == (390..<490).map(keyFor))
+            } else {
+                #expect(keys == (50..<150).map(keyFor))
+            }
+        }
+
+        try await database.run { readTransaction in
+            // Case 2: We exhaust the range before a limit is hit
+            let results = try await collectRange(transaction: readTransaction, begin: keyFor(i: 170), end: keyFor(i: 250), limit: 100, reverse: reverse)
+            #expect(results.count == 80)
+            let keys = results.map { $0.0 }.sorted()
+            #expect(keys == (170..<250).map(keyFor))
+        }
+
+        try await database.run { readTransaction in
+            // Case 3: We exhaust the range at the same time that we hit the limit
+            let results = try await collectRange(transaction: readTransaction, begin: keyFor(i: 380), end: keyFor(i: 480), limit: 100, reverse: reverse)
+            #expect(results.count == 100)
+            let keys = results.map { $0.0 }.sorted()
+            #expect(keys == (380..<480).map(keyFor))
+        }
+    }
+
+    private func collectRange(transaction tr: some TransactionProtocol, begin: String, end: String, limit: Int = 0, reverse: Bool = false) async throws -> [(String, String)] {
+        let beginSelector = FDB.KeySelector.firstGreaterOrEqual(begin)
+        let endSelector = FDB.KeySelector.firstGreaterOrEqual(end)
+
+        var lastKey: String? = nil
+        var keys: Set<String> = Set()
+        var results: [(String, String)] = []
+        try await tr.getRange(begin: beginSelector, end: endSelector, limit: limit, reverse: reverse) { k, v in
+            let key = String(bytes: k)
+            let value = String(bytes: v)
+            #expect(key >= begin)
+            #expect(key < end)
+            let (inserted, _) = keys.insert(key)
+            #expect(inserted, "Duplicate key: \(key)")
+            results.append((key, value))
+
+            if let last = lastKey {
+                if reverse {
+                    #expect(key < last)
+                } else {
+                    #expect(key > last)
+                }
+            }
+            lastKey = key
+
+            return true
+        }
+
+        return results
+    }
+
+    @Test("getRange stops early", arguments: [false, true])
+    func getRangeStopsEarlyWithinRange(reverse: Bool) async throws {
+        let database = FDBTestTrait.db!
+
+        func keyFor(i: Int) -> String {
+            "test_range_early_termination_" + String(i).leftPad(toLength: 3, withPad: "0")
+        }
+
+        // Set up test data - enough records to span multiple batches
+        let needleKey = keyFor(i: 57)
+        try await database.run { writeTransaction in
+            for i in 0 ... 200 {
+                let key = keyFor(i: i)
+                let value = "value_\(i)"
+                writeTransaction.setValue(value, for: key)
+            }
+            writeTransaction.setValue("blah", for: needleKey)
+        }
+
+        try await database.run { readTransaction in
+            // Case 1: In the range. Should be found.
+            var foundNeedle: String? = try await searchForBlah(transaction: readTransaction, begin: keyFor(i: 20), end: keyFor(i: 130), reverse: reverse)
+            #expect(foundNeedle == needleKey)
+
+            // Case 2: Not in the range. Should not be found.
+            foundNeedle = try await searchForBlah(transaction: readTransaction, begin: keyFor(i: 101), end: keyFor(i: 170), reverse: reverse)
+            #expect(foundNeedle == nil)
+
+            // Case 3: In range, but only within the limit in reverse.
+            foundNeedle = try await searchForBlah(transaction: readTransaction, begin: keyFor(i: 0), end: keyFor(i: 70), limit: 20, reverse: reverse)
+            #expect(foundNeedle == (reverse ? needleKey : nil))
+
+            // Case 4: In range, but only within the limit in forward order.
+            foundNeedle = try await searchForBlah(transaction: readTransaction, begin: keyFor(i: 50), end: keyFor(i: 170), limit: 20, reverse: reverse)
+            #expect(foundNeedle == (reverse ? nil : needleKey))
+        }
+    }
+
+    private func searchForBlah(transaction tr: some TransactionProtocol, begin: String, end: String, limit: Int = 0, reverse: Bool = false) async throws -> String? {
+        // Find the key that has the value blah, and terminate immediately once found.
+        var needle: String? = nil
+        try await tr.getRange(begin: begin, end: end, limit: limit, reverse: reverse) { k, v in
+            let key = String(bytes: k)
+            let value = String(bytes: v)
+            if value == "blah" {
+                needle = key
+                return false
+            } else {
+                return true
+            }
+        }
+        return needle
+    }
+
     @Test("getEstimatedRangeSizeBytes returns size estimate")
     func testGetEstimatedRangeSizeBytes() async throws {
         let database = FDBTestTrait.db!
@@ -1259,7 +1416,7 @@ struct FoundationDBTests {
         }
     }
 
-    @Test("getCommittedVersion returns version after commit", .transactionTest)
+    @Test("getCommittedVersion returns version after commit", .transaction)
     func testGetCommittedVersion() async throws {
         let transaction = TransactionTestTrait.tr!
         transaction.setValue("test_value", for: "test_version_key")
@@ -1269,7 +1426,7 @@ struct FoundationDBTests {
         #expect(committedVersion > 0, "Committed version should be positive for write transaction")
     }
 
-    @Test("getCommittedVersion returns -1 for read-only transaction", .transactionTest)
+    @Test("getCommittedVersion returns -1 for read-only transaction", .transaction)
     func getCommittedVersionReadOnly() async throws {
         let transaction = TransactionTestTrait.tr!
 
@@ -1281,7 +1438,7 @@ struct FoundationDBTests {
         #expect(committedVersion == -1, "Read-only transaction should return -1")
     }
 
-    @Test("getApproximateSize returns transaction size", .transactionTest)
+    @Test("getApproximateSize returns transaction size", .transaction)
     func testGetApproximateSize() async throws {
         let transaction = TransactionTestTrait.tr!
 
@@ -1376,7 +1533,7 @@ struct FoundationDBTests {
         }
     }
 
-    @Test("addConflictRange multiple ranges", .transactionTest)
+    @Test("addConflictRange multiple ranges", .transaction)
     func addMultipleConflictRanges() async throws {
         // Test adding multiple conflict ranges
         let transaction = TransactionTestTrait.tr!

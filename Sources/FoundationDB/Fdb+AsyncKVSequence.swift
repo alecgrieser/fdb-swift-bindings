@@ -227,7 +227,8 @@ extension FDB {
                     beginSelector: nextBatchStartSelector ?? beginSelector,
                     endSelector: endSelector,
                     limit: batchLimit,
-                    snapshot: snapshot
+                    snapshot: snapshot,
+                    reverse: false
                 )
             }
         }

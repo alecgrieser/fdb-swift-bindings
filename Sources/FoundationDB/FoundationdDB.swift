@@ -143,26 +143,11 @@ public protocol TransactionProtocol: Sendable, Destroyable {
     ///   - endSelector: The key selector for the end of the range.
     ///   - limit: Maximum number of key-value pairs to return (0 for no limit).
     ///   - snapshot: Whether to perform a snapshot read.
+    ///   - reverse: Whether to scan in reverse
     /// - Returns: A `ResultRange` containing the key-value pairs and more flag.
     /// - Throws: `FDBError` if the operation fails.
     func getRangeNative(
-        beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, limit: Int, snapshot: Bool
-    ) async throws -> ResultRange
-
-    /// Retrieves key-value pairs within a range using byte array keys.
-    ///
-    /// This method directly calls FDB's C `fdb_transaction_get_range()` API.
-    /// Prefer using `getRange()` instead, which returns an `AsyncSequence` for better ergonomics.
-    ///
-    /// - Parameters:
-    ///   - beginKey: The start key of the range as a byte array.
-    ///   - endKey: The end key of the range as a byte array.
-    ///   - limit: Maximum number of key-value pairs to return (0 for no limit).
-    ///   - snapshot: Whether to perform a snapshot read.
-    /// - Returns: A `ResultRange` containing the key-value pairs and more flag.
-    /// - Throws: `FDBError` if the operation fails.
-    func getRangeNative(
-        beginKey: FDB.Bytes, endKey: FDB.Bytes, limit: Int, snapshot: Bool
+        beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, limit: Int, snapshot: Bool, reverse: Bool
     ) async throws -> ResultRange
 
     /// Commits the transaction.
@@ -322,7 +307,7 @@ extension TransactionProtocol {
         try await withThrowingTaskGroup { group in
             // Begin initial fetch of the range.
             group.addTask {
-                try await getRangeNative(beginSelector: begin.toKeySelector(), endSelector: end.toKeySelector(), limit: limit, snapshot: snapshot)
+                try await getRangeNative(beginSelector: begin.toKeySelector(), endSelector: end.toKeySelector(), limit: limit, snapshot: snapshot, reverse: reverse)
             }
 
             var currentLimit = limit
@@ -353,7 +338,7 @@ extension TransactionProtocol {
                             newEnd = end.toKeySelector()
                         }
 
-                        return try await getRangeNative(beginSelector: newBegin, endSelector: newEnd, limit: limitForIteration, snapshot: snapshot)
+                        return try await getRangeNative(beginSelector: newBegin, endSelector: newEnd, limit: limitForIteration, snapshot: snapshot, reverse: reverse)
                     }
                 }
 
@@ -371,15 +356,6 @@ extension TransactionProtocol {
                 }
             }
         }
-    }
-
-    func getRangeNative(
-        beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, limit: Int = 0,
-        snapshot: Bool = false
-    ) async throws -> ResultRange {
-        try await getRangeNative(
-            beginSelector: beginSelector, endSelector: endSelector, limit: limit, snapshot: snapshot
-        )
     }
 
     public func setOption(forOption option: FDB.TransactionOption) throws {

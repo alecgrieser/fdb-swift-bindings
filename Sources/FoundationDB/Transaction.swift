@@ -230,7 +230,8 @@ public final class FDBTransaction: TransactionProtocol {
 
     public func getRangeNative(
         beginSelector: FDB.KeySelector, endSelector: FDB.KeySelector, limit: Int = 0,
-        snapshot: Bool = false
+        snapshot: Bool = false,
+        reverse: Bool = false,
     ) async throws -> ResultRange {
         try await getFuture {
             beginSelector.key.withUnsafeBytes { beginKeyBytes in
@@ -250,7 +251,7 @@ public final class FDBTransaction: TransactionProtocol {
                         FDBStreamingMode(-1), // mode = FDB_STREAMING_MODE_ITERATOR
                         1, // iteration = 1
                         snapshot ? 1 : 0,
-                        0 // reverse = false
+                        reverse ? 1 : 0
                     )
                 }
             }
