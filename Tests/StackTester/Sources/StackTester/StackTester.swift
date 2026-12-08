@@ -323,11 +323,7 @@ struct StackMachine<DB: DatabaseProtocol>: ~Copyable {
             let endKey = waitAndPop().item as! [UInt8]
             let beginKey = waitAndPop().item as! [UInt8]
 
-            var result: [(FDB.Bytes, FDB.Bytes)] = []
-            try await transaction.getRange(begin: beginKey, end: endKey, limit: limit) {
-                result.append(($0, $1))
-                return true
-            }
+            let result = try await transaction.getRange(begin: beginKey, end: endKey, limit: limit)
 
             pushRange(idx, result)
 
@@ -684,13 +680,7 @@ struct StackMachine<DB: DatabaseProtocol>: ~Copyable {
             let beginKey = prefixTuple.encode()
             let endKey = beginKey + [0xFF] // Simple range end
 
-            var instructions: [(FDB.Bytes, FDB.Bytes)] = []
-            try await transaction.getRange(begin: beginKey, end: endKey) {
-                instructions.append(($0, $1))
-                return true
-            }
-
-            return instructions
+            return try await transaction.getRange(begin: beginKey, end: endKey)
         }
 
         if verbose {

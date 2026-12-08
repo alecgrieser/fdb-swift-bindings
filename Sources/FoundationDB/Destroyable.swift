@@ -24,16 +24,21 @@
 ///
 /// Deinitializers could theoretically be used for this purpose. However, the execution time  for deinitializers
 /// is hard to predict. For that reason, `Destroyable` objects should generally be accessed via
-/// static `with` methods that take a closure. That static method is then responsible both for
+/// `with` methods that take a closure. That method is then responsible both for
 /// creating the object, the closure performs the user action, and then that method finally cleans
 /// up the object by invoking its destroy.
+///
+/// This protocol is deliberately internal. Calling `destroy` is the responsibility of the library's `with`
+/// methods, never of its users: a second call, or any use after the call, would operate on an object the
+/// C client may already have freed.
 ///
 /// It is important that the object is not referenced after `destroy` is invoked. Generally, this
 /// also means that the closure should not allow the referenced object to escape. This protocol
 /// may be modified in the future to imply `~Escapable`.
-public protocol Destroyable {
-    /// Destory the resources owned by this object. This signals to the underlying
+protocol Destroyable {
+    /// Destroy the resources owned by this object. This signals to the underlying
     /// C library that the object's memory can be released. Generally, this will
     /// internally decrement a reference counter, which may result in a decrease
+    /// in the amount of memory held.
     consuming func destroy()
 }

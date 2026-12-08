@@ -24,7 +24,7 @@
 /// and transaction retry logic. Implementations handle the underlying database
 /// connection and resource management.
 /// Database interface for FoundationDB operations
-public protocol DatabaseProtocol: Sendable, Destroyable {
+public protocol DatabaseProtocol: Sendable {
     associatedtype Transaction: TransactionProtocol
 
     /// Creates a new transaction for database operations.
@@ -86,7 +86,7 @@ extension DatabaseProtocol {
 /// a FoundationDB transaction, including reads, writes, atomic operations,
 /// and transaction management.
 /// Transaction interface for FoundationDB operations
-public protocol TransactionProtocol: Sendable, Destroyable {
+public protocol TransactionProtocol: Sendable {
     /// Retrieves a value for the given key.
     ///
     /// - Parameters:
@@ -356,6 +356,16 @@ extension TransactionProtocol {
                 }
             }
         }
+    }
+
+    public func getRange(begin: some FDB.Selectable, end: some FDB.Selectable,
+                         snapshot: Bool = false, limit: Int = 0, reverse: Bool = false) async throws -> [(key: FDB.Bytes, value: FDB.Bytes)] {
+        var results: [(key: FDB.Bytes, value: FDB.Bytes)] = []
+        try await getRange(begin: begin, end: end, snapshot: snapshot, limit: limit, reverse: reverse) {
+            results.append(($0, $1))
+            return true
+        }
+        return results
     }
 
     public func setOption(forOption option: FDB.TransactionOption) throws {

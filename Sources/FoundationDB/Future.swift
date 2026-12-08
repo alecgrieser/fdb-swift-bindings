@@ -95,6 +95,7 @@ fileprivate struct Future<T: FutureResult>: ~Copyable {
         do {
             return try await withTaskCancellationHandler {
                 try await waitUntilReady()
+                FDBNetwork.firstOperationCompleted()
                 // Extraction runs here, on the caller's executor, rather than in the C
                 // callback, so large results aren't copied on FDB's single network thread.
                 let err = fdb_future_get_error(cFuture.pointer)

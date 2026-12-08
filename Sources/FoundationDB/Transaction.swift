@@ -19,7 +19,7 @@
  */
 import CFoundationDB
 
-public final class FDBTransaction: TransactionProtocol {
+public final class FDBTransaction: TransactionProtocol, Destroyable {
     /// The underlying transaction pointer.
     private let transaction: SendablePointer
 
@@ -27,7 +27,7 @@ public final class FDBTransaction: TransactionProtocol {
         self.transaction = SendablePointer(pointer: transaction)
     }
 
-    public func destroy() {
+    func destroy() {
         fdb_transaction_destroy(transaction.pointer)
     }
 

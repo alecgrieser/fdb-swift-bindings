@@ -21,6 +21,9 @@
 import FoundationDB
 import Testing
 
+/// Test trait that populates the environment with a running FDB database. This ensures that the
+/// task-local `db` property is set for the duration of the test. It will connect to the environments
+/// default FDB database, so a cluster file must be available in a default locale.
 struct FDBTestTrait: SuiteTrait, TestTrait, TestScoping {
     @TaskLocal static var db: FDBDatabase? = nil
 
@@ -29,19 +32,18 @@ struct FDBTestTrait: SuiteTrait, TestTrait, TestScoping {
     }
 
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @concurrent @Sendable () async throws -> Void) async throws {
-        // Share a single database for each test
-        if let database = FDBTestTrait.db {
-            try await runInEmptyKeyspace(database: database, performing: function)
-        } else {
-            try await runInDatabase {
-                try await runInEmptyKeyspace(database: FDBTestTrait.db!, performing: function)
-            }
+        try await runInDatabase {
+            try await runInEmptyKeyspace(database: FDBTestTrait.db!, performing: function)
         }
     }
 
     private func runInDatabase(performing function: @concurrent @Sendable () async throws -> Void) async throws {
-        // Run using the default network options and cluster file.
-        try await FDBClient.withDatabase(apiVersion: 710) { database in
+        // Run using the default cluster file. The network options must be non-empty so that every test run
+        // exercises applying options during network initialization, which has to happen after the API
+        // version is selected. This option only turns off periodic client statistics logging.
+        var options = NetworkOptions()
+        options.withOption(.disableClientStatisticsLogging)
+        try await FDBClient.withDatabase(apiVersion: 710, options: options) { database in
             try await FDBTestTrait.$db.withValue(database) {
                 try await function()
             }
@@ -49,6 +51,10 @@ struct FDBTestTrait: SuiteTrait, TestTrait, TestScoping {
     }
 
     private func runInEmptyKeyspace(database: FDBDatabase, performing function: @concurrent @Sendable () async throws -> Void) async throws {
+        // FIXME: This only clears out the subspace once.
+        // We should have a separate (recursive) test trait that creates a unique subspace for each test and
+        // manages clearing it out between runs. This blocks our ability to run tests in parallel.
+        // See: https://github.com/FoundationDB/fdb-swift-bindings/issues/26
         try await database.run { transaction in
             // Clear all keys beginning with "test_"
             transaction.clearRange(beginKey: "test_", endKey: "test`")
@@ -61,13 +67,27 @@ extension Trait where Self == FDBTestTrait {
     static var fdb: Self { Self() }
 }
 
+/// Run a test within the context of a single FDB transaction. This uses the `FDBTestTrait` to grab a transaction and makes it
+/// available via the task-local `tr` property for the duration of the test run. This is syntactic sugar to make running tests that
+/// only operate within a single transaction easier to write.
 struct TransactionTestTrait: TestTrait, TestScoping {
     @TaskLocal static var tr: FDBTransaction? = nil
 
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @concurrent @Sendable () async throws -> Void) async throws {
-        let db = FDBTestTrait.db!
-        try await db.withTransaction { transction in
-            try await TransactionTestTrait.$tr.withValue(transction) {
+        if let db = FDBTestTrait.db {
+            // We are already running within a scope managed by the FDBTestTrait. Re-use the same database object.
+            try await runInDatabase(db: db, performing: function)
+        } else {
+            // Create a fresh test trait scope and use it to populate things.
+            try await FDBTestTrait().provideScope(for: test, testCase: testCase) {
+                try await runInDatabase(db: FDBTestTrait.db!, performing: function)
+            }
+        }
+    }
+
+    private func runInDatabase(db: FDBDatabase, performing function: @concurrent @Sendable () async throws -> Void) async throws {
+        try await db.withTransaction { transaction in
+            try await TransactionTestTrait.$tr.withValue(transaction) {
                 try await function()
             }
         }

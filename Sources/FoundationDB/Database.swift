@@ -22,15 +22,19 @@ import CFoundationDB
 /// A FoundationDB database connection.
 ///
 /// `FDBDatabase` represents a connection to a FoundationDB database and implements
-/// the `DatabaseProtocol` protocol. It provides transaction creation capabilities and
-/// automatically manages the underlying database connection resource.
+/// the `DatabaseProtocol` protocol. It provides transactions (see ``withTransaction(_:)`` and
+/// ``run(_:)``) and is only valid within the closure passed to ``FDBClient/withDatabase(clusterFilePath:operation:)``,
+/// which destroys the underlying database connection when the closure completes.
 ///
 /// ## Usage Example
 /// ```swift
-/// let database = try FDBClient.openDatabase()
-/// let transaction = try database.createTransaction()
+/// try await FDBClient.withDatabase(apiVersion: 710) { database in
+///     try await database.run { transaction in
+///         transaction.setValue([UInt8]("world".utf8), for: [UInt8]("hello".utf8))
+///     }
+/// }
 /// ```
-public final class FDBDatabase: DatabaseProtocol {
+public final class FDBDatabase: DatabaseProtocol, Destroyable {
 
     public typealias Transaction = FDBTransaction
 
@@ -44,7 +48,7 @@ public final class FDBDatabase: DatabaseProtocol {
         self.database = SendablePointer(pointer: database)
     }
 
-    public func destroy() {
+    func destroy() {
         fdb_database_destroy(database.pointer)
     }
 

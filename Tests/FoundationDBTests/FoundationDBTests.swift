@@ -724,6 +724,66 @@ struct FoundationDBTests {
         #expect(sd.name == "test", "Should return sendable struct with correct name")
     }
 
+    @Test("FDBErrorCode values match the C client's error codes")
+    func fdbErrorCodesMatchClient() {
+        // The descriptions come from the C client, so they only match if the numeric values are right.
+        let expected: [(FDBErrorCode, String)] = [
+            (.transactionTooOld, "Transaction is too old to perform reads or be committed"),
+            (.futureVersion, "Request for future version"),
+            (.notCommitted, "Transaction not committed due to conflict with another transaction"),
+            (.commitUnknownResult, "Transaction may or may not have committed"),
+            (.transactionCancelled, "Operation aborted because the transaction was cancelled"),
+            (.transactionTimedOut, "Operation aborted because the transaction timed out"),
+            (.processBehind, "Storage process does not have recent mutations"),
+            (.operationCancelled, "Asynchronous operation cancelled"),
+            (.tagThrottled, "Transaction tag is being throttled"),
+            (.clientInvalidOperation, "Invalid API call"),
+            (.networkNotSetup, "Action not possible before the network is configured"),
+            (.networkAlreadySetup, "Network can be configured only once"),
+            (.rangeLimitsInvalid, "Range limits not valid"),
+            (.apiVersionAlreadySet, "API version may be set only once"),
+            (.unknownError, "An unknown error occurred"),
+            (.internalError, "An internal error occurred"),
+        ]
+        #expect(expected.count == FDBErrorCode.allCases.count, "every error code should be covered")
+        for (code, description) in expected {
+            #expect(FDBError(code).description == description, "\(code) (\(code.rawValue)) has the wrong value")
+        }
+    }
+
+    @Test("NetworkOptions builder methods mutate in place")
+    func networkOptionsBuilder() {
+        var options = NetworkOptions()
+        options.withOption(.disableClientStatisticsLogging)
+        options.withOption("/tmp/trace", forOption: .traceEnable)
+        options.withOption([1, 2, 3], forOption: .knob)
+        #expect(options == NetworkOptions(options: [
+            .disableClientStatisticsLogging: nil,
+            .traceEnable: Array("/tmp/trace".utf8),
+            .knob: [1, 2, 3],
+        ]))
+
+        options.withoutOption(forOption: .knob)
+        options.withoutOption(forOption: .traceEnable)
+        #expect(options == NetworkOptions(options: [.disableClientStatisticsLogging: nil]))
+    }
+
+    @Test("withDatabase and withClient return the operation's result")
+    func withDatabaseReturnsResult() async throws {
+        // The network is already running with the options from the test trait; the options are only
+        // consulted the first time, so passing different ones here is fine.
+        let fromClient: Int = try await FDBClient.withClient(apiVersion: 710) { _ in 7 }
+        #expect(fromClient == 7)
+
+        let fromDatabase: String = try await FDBClient.withDatabase(apiVersion: 710) { _ in "result" }
+        #expect(fromDatabase == "result")
+
+        let fromInstance: [Int] = try await FDBClient.withClient(apiVersion: 710) { client in
+            try await client.withDatabase { _ in [1, 2, 3] }
+        }
+        #expect(fromInstance == [1, 2, 3])
+    }
+
     @Test("FDBError isRetryable property")
     func fdbErrorRetryable() {
         // Test retryable errors
@@ -735,6 +795,9 @@ struct FoundationDBTests {
 
         let futureVersionError = FDBError(.futureVersion)
         #expect(futureVersionError.isRetryable, "future_version should be retryable")
+
+        let commitUnknownResultError = FDBError(.commitUnknownResult)
+        #expect(commitUnknownResultError.isRetryable, "commit_unknown_result is retried, as the C client's on_error does")
 
         let transactionTimedOutError = FDBError(.transactionTimedOut)
         #expect(transactionTimedOutError.isRetryable, "transaction_timed_out should be retryable")
@@ -1127,7 +1190,7 @@ struct FoundationDBTests {
             let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_read_range_015")
             let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_read_range_032")
 
-            let asyncSequence = readTransaction.getRange(
+            let asyncSequence: FDB.AsyncKVSequence = readTransaction.getRange(
                 begin: beginSelector, end: endSelector
             )
 
@@ -1172,7 +1235,7 @@ struct FoundationDBTests {
             let beginSelector = FDB.KeySelector.firstGreaterOrEqual("test_async_iter_020")
             let endSelector = FDB.KeySelector.firstGreaterOrEqual("test_async_iter_080")
 
-            let asyncSequence = readTransaction.getRange(
+            let asyncSequence: FDB.AsyncKVSequence = readTransaction.getRange(
                 begin: beginSelector, end: endSelector
             )
 
@@ -1303,6 +1366,10 @@ struct FoundationDBTests {
             lastKey = key
 
             return true
+        }
+
+        if limit != 0 {
+            #expect(results.count <= limit)
         }
 
         return results

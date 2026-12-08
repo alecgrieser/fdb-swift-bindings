@@ -64,9 +64,12 @@ public final class FDBClient: Sendable {
     ///
     /// - Parameter clusterFilePath: Optional path to the cluster file. If nil, uses the default cluster file.
     /// - Parameter operation: Operation to run using an FDB database connected to by the given cluster file.
-    /// - Returns: An ``FDBDatabase`` instance for performing database operations.
+    /// - Returns: Whatever the `operation` returns.
     /// - Throws: ``FDBError`` if the database connection cannot be established or if the underlying operation throws.
-    public func withDatabase(clusterFilePath: String? = nil, operation: (FDBDatabase) async throws -> Void) async throws {
+    public func withDatabase<Result>(
+        clusterFilePath: String? = nil,
+        operation: (FDBDatabase) async throws -> sending Result
+    ) async throws -> sending Result {
         var pointer: OpaquePointer?
         let error = fdb_create_database(clusterFilePath, &pointer)
         if error != 0 {
@@ -74,7 +77,7 @@ public final class FDBClient: Sendable {
         }
 
         guard let dbPointer = pointer else {
-            throw FDBError(.clientError)
+            throw FDBError(.internalError)
         }
 
         let db = FDBDatabase(database: dbPointer)
@@ -82,7 +85,7 @@ public final class FDBClient: Sendable {
             db.destroy()
         }
 
-        try await operation(db)
+        return try await operation(db)
     }
 
     /// Run an operation with a FoundationDB client at the specified API version.
@@ -92,26 +95,50 @@ public final class FDBClient: Sendable {
     /// as the API version is not modified. When updating the API version, consult the FoundationDB release notes for any breaking
     /// changes that are guarded by this value.
     ///
-    /// This method must be called before performing any other FoundationDB operations. In an ideal world, the network
-    /// would be destroyed and the client cleaned up at the end of execution. However, FDB requires that the network be set up
-    /// no more than once per process. For this reason, the client will actually persist past the end of the closure's lifetime, but
-    /// users are discouraged from relying on that fact as the idea is that one day, we will attempt to fix that so that resources
-    /// are more sensibly managed.
+    /// This method must be called before performing any other FoundationDB operations. The first call starts the FDB network
+    /// thread. FDB requires that the network be set up no more than once per process, so the network is not stopped when the
+    /// closure completes. Instead, it keeps running until the process exits or ``shutdown()`` is called, whichever happens
+    /// first (see ``shutdown()``). It is therefore fine to call this method any number of times.
     ///
-    /// As a result of the client persisting across invocations of this function, note that:
+    /// As a result of the network persisting across invocations of this function, note that:
     ///  * It is an error to call this function twice with different values for `apiVersion`. The first time, the client will be initialized
     ///    with the given version. The second time, this will fail with ``FDBError.apiVersionAlreadySet``.
     ///  * The `options` struct will only be consulted the first time this method is called. On subsequent calls, the options from the
     ///    original call be carried over instead.
+    ///  * After ``shutdown()``, this method fails with ``FDBError.networkAlreadySetup``, as the network cannot be restarted.
     ///
     /// - Parameter apiVersion: The FoundationDB API version to use.
     /// - Parameter options: Any ``FDB.NetworkOption`` that should be set before network initialization.
     /// - Parameter operation: The operation to run using the given client.
+    /// - Returns: Whatever the `operation` returns.
     /// - Throws: `FDBError` if initialization fails or any error that the underlying operation throws.
-    public static func withClient(apiVersion: Int, options: NetworkOptions = NetworkOptions(), operation: (FDBClient) async throws -> Void) async throws {
+    public static func withClient<Result>(
+        apiVersion: Int,
+        options: NetworkOptions = NetworkOptions(),
+        operation: (FDBClient) async throws -> sending Result
+    ) async throws -> sending Result {
         try FDBNetwork.selectApiVersion(apiVersion: Int32(apiVersion), options: options)
         let client = FDBClient(apiVersion: apiVersion)
-        try await operation(client)
+        return try await operation(client)
+    }
+
+    /// Stops the FoundationDB network thread, and waits for it to finish.
+    ///
+    /// Most applications do not need to call this: when the process exits (by calling `exit()` or returning from `main`), the network is stopped
+    /// automatically, which the C client requires. Call this method to take control of when that happens instead, for example to
+    /// make sure the client is stopped before releasing other resources, or to find out if stopping it failed.
+    ///
+    /// The network can only be started once per process, so this is final: after it returns, ``withClient(apiVersion:options:operation:)``
+    /// and ``withDatabase(apiVersion:options:clusterFilePath:operation:)`` fail with ``FDBError.networkAlreadySetup``. Do not call this while
+    /// anything is still using the client. Every ``FDBDatabase`` and ``FDBTransaction`` must be finished with (that is, the closures that were
+    /// given them must have returned), as the operations that are still running afterwards fail instead of completing.
+    ///
+    /// Calling this is safe at any time and from any task. It does nothing if the network was never started or has already been stopped, and
+    /// concurrent calls all return once the network has stopped.
+    ///
+    /// - Throws: ``FDBError`` if the network could not be stopped, in which case it is still running.
+    public static func shutdown() async throws {
+        try await FDBNetwork.shared.withLock { $0 }?.shutdown()
     }
 
     /// Convenience method to run an operation against a single database. This is equivalent to calling
@@ -122,9 +149,15 @@ public final class FDBClient: Sendable {
     /// - Parameter apiVersion: The FoundationDB API version to use.
     /// - Parameter options: Any ``FDB.NetworkOption`` that should be set before network initialization.
     /// - Parameter clusterFilePath: Optional path to the cluster file. If nil, uses the default cluster file.
-    /// - Parameter operation: The operation to run using the given client.
+    /// - Parameter operation: The operation to run using the database.
+    /// - Returns: Whatever the `operation` returns.
     /// - Throws: ``FDBError`` if initialization or database creation fails or any error that the underlying operation throws.
-    public static func withDatabase(apiVersion: Int, options: NetworkOptions = NetworkOptions(), clusterFilePath: String? = nil, operation: (FDBDatabase) async throws -> Void) async throws {
+    public static func withDatabase<Result>(
+        apiVersion: Int,
+        options: NetworkOptions = NetworkOptions(),
+        clusterFilePath: String? = nil,
+        operation: (FDBDatabase) async throws -> sending Result
+    ) async throws -> sending Result {
         try await withClient(apiVersion: apiVersion, options: options) { client in
             try await client.withDatabase(clusterFilePath: clusterFilePath) { database in
                 try await operation(database)

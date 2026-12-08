@@ -33,7 +33,7 @@ public struct NetworkOptions: Equatable, Hashable, Sendable {
         self.options = options
     }
 
-    /// Set an option value and return this struct. Note that different ``FDB.NetworkOption``s require
+    /// Set an option value. Note that different ``FDB.NetworkOption``s require
     /// different types of values. For Boolean-valued options, the `nil` value is sufficient to indicate
     /// that the option has been set. For options that take a string, the value should contain the UTF-8
     /// encoded bytes. See the accompanying helper methods for more information.
@@ -41,47 +41,41 @@ public struct NetworkOptions: Equatable, Hashable, Sendable {
     /// - Parameters:
     ///   - value: The configured value.
     ///   - option: The ``FDB.NetworkOption`` to configure.
-    /// - Returns: This ``NewtorkOptions`.
-    public mutating func withOption(_ value: [UInt8]?, forOption option: FDB.NetworkOption) -> Self {
+    public mutating func withOption(_ value: [UInt8]?, forOption option: FDB.NetworkOption) {
         options[option] = value
-        return self
     }
 
-    /// Set an option value and return this struct. This overload should be preferred in cases where the
+    /// Set an option value. This overload should be preferred in cases where the
     /// ``FDB.NetworkOption`` requires a string.
     ///
     /// - Parameters:
     ///   - value: The configured value.
     ///   - option: The ``FDB.NetworkOption`` to configure.
-    /// - Returns: This ``NewtorkOptions`.
-    public mutating func withOption(_ value: String, forOption option: FDB.NetworkOption) -> Self {
-        return withOption(Array(value.utf8), forOption: option)
+    public mutating func withOption(_ value: String, forOption option: FDB.NetworkOption) {
+        withOption(Array(value.utf8), forOption: option)
     }
 
-    /// Set an option value and return this struct. This overload should be preferred in cases where the
+    /// Set an option value. This overload should be preferred in cases where the
     /// ``FDB.NetworkOption`` is Boolean-valued. In this case, the mere presence of the option is
     /// enough to enable the option in the FDB client.
     ///
     /// - Parameters:
     ///   - option: The ``FDB.NetworkOption`` to configure.
-    /// - Returns: This ``NewtorkOptions`.
-    public mutating func withOption(_ option: FDB.NetworkOption) -> Self {
-        return withOption(nil, forOption: option)
+    public mutating func withOption(_ option: FDB.NetworkOption) {
+        withOption(nil, forOption: option)
     }
 
-    /// Removes a previously configured option and returns this struct. This can be used to
-    /// return a ``FDB.NetworkOption`` to its default configured value.
+    /// Removes a previously configured option. This can be used to return a
+    /// ``FDB.NetworkOption`` to its default configured value.
     ///
     /// - Parameters:
     ///   - option: The ``FDB.NetworkOption`` to remove from configuration.
-    /// - Returns: This ``NewtorkOptions`.
-    public mutating func withoutOption(forOption option: FDB.NetworkOption) -> Self {
+    public mutating func withoutOption(forOption option: FDB.NetworkOption) {
         options.removeValue(forKey: option)
-        return self
     }
 
-    /// Apply the ``FDB.NetworkOption``s to an ``FDBNetwork``. This should be invoked after the
-    /// API version is selected but before the network thread is initialized.
+    /// Apply the ``FDB.NetworkOption``s to an ``FDBNetwork``. This must be invoked after the
+    /// API version is selected (the C client cannot be used before that) and before the network is set up.
     ///
     /// - Parameter network: The ``FDBNetwork`` to configure with this objects options.
     func apply(network: FDBNetwork) throws {
